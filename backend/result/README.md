@@ -1,11 +1,13 @@
 # Result Lambda
 
-AWS Lambda that delivers the finished job result to the client. Triggered by an SQS
-message (`RESULT_QUEUE_URL`) sent by the bedrock Lambda on completion, and by the paint or bedrock Lambda on
-failure. Looks up the job's WebSocket `connectionId` in DynamoDB, enriches the bedrock
-result JSON with the nearest Vallejo paints, generates presigned download URLs for the
-result files and pushes the result to that connection via the API Gateway WebSocket
-management API.
+AWS Lambda that delivers the job result to the client in two steps. Triggered by an SQS
+message (`RESULT_QUEUE_URL`) sent by the paint Lambda when the painted image is ready
+(`PAINTED`), by the bedrock Lambda on completion (`COMPLETED`), and by the paint or bedrock
+Lambda on failure. Looks up the job's WebSocket `connectionId` in DynamoDB. For `PAINTED` it
+pushes a presigned URL of the painted image only, so the client can show the image while the
+colours are still being extracted. For `COMPLETED` it enriches the bedrock result JSON with
+the nearest Vallejo paints, generates presigned download URLs for the result files and
+pushes the result to that connection via the API Gateway WebSocket management API.
 
 ## Module layout
 
@@ -13,7 +15,7 @@ management API.
 |---|---|
 | `handler.py` | `lambda_handler` and the S3 / DynamoDB / WebSocket helpers |
 | `result_message.py` | `ResultMessage`, frozen dataclass for a parsed queue message |
-| `job_status.py` | `JobStatus` `StrEnum` (`COMPLETED`, `FAILED`) |
+| `job_status.py` | `JobStatus` `StrEnum` (`PAINTED`, `COMPLETED`, `FAILED`) |
 | `job_not_found_error.py` | `JobNotFoundError`, raised when the job item does not exist |
 | `json_formatter.py`, `structured_logger_adapter.py`, `logging_config.py` | Structured JSON logging (same as `backend/paint`) |
 
@@ -109,13 +111,17 @@ missing. This is the reason for the `ListResultsPrefix` statement.
 
 1. `parse_message(event)` returns a `ResultMessage` (`job_id`, `status`, optional
    `failure_message`) from `Records[0].body`, or `None` for any malformed shape. `status`
-   must be a `JobStatus` value (`COMPLETED` or `FAILED`); any other value, such as
-   `PAINTED`, is rejected the same way. `None` → `ValueError` (message goes to the DLQ).
+   must be a `JobStatus` value (`PAINTED`, `COMPLETED` or `FAILED`); any other value, such as
+   `IN_PROGRESS`, is rejected the same way. `None` → `ValueError` (message goes to the DLQ).
 2. `get_connection_id(job_id)` reads `connectionId` from the jobs table with a strongly
    consistent read (`ConsistentRead=True`), so a connection written just before the result
    is not missed on a lagging replica. Unknown job (`JobNotFoundError`) → `ValueError`. No
    `connectionId` (client disconnected) → warning, message acknowledged.
-3. For `COMPLETED`, `store_vallejo_result(job_id)` reads `result.json`, runs
+3. For `PAINTED`, `generate_image_url(job_id)` creates a presigned GET URL (1 hour) for
+   `image_0.png` only (returned as `imageUrl`). `result.json` and `result_vallejo.json` are
+   neither read nor written, because the colours do not exist yet. A presign error is logged
+   at stage `presign` and re-raised (SQS retry / DLQ). Continue with step 7.
+4. For `COMPLETED`, `store_vallejo_result(job_id)` reads `result.json`, runs
    `find_vallejo_colors` and writes `result_vallejo.json` next to it (the original is kept).
    Three kinds of data failure cannot be fixed by a retry, so the client is sent
    `{"jobId", "status": "FAILED", "message": "Result failed: ValueError"}` and the SQS
@@ -125,11 +131,11 @@ missing. This is the reason for the `ListResultsPrefix` statement.
    - `result.json` is not valid JSON, or the palette or colour data is invalid (`ValueError`).
    Other S3 errors (for example throttling or `403`) are transient and re-raised (SQS retry /
    DLQ).
-4. For `COMPLETED`, `generate_result_urls(job_id)` creates presigned GET URLs (1 hour) for
-   `result_vallejo.json` (returned as `resultUrl`) and `image_0.png`.
-5. For any other status, the optional failure `message` from the queue body is added to
+5. For `COMPLETED`, `generate_result_urls(job_id)` creates presigned GET URLs (1 hour) for
+   `result_vallejo.json` (returned as `resultUrl`) and `image_0.png` (`imageUrl`).
+6. For `FAILED`, the optional failure `message` from the queue body is added to
    the WebSocket message unchanged.
-6. `send_to_connection(connection_id, message)` posts the message. A gone connection
+7. `send_to_connection(connection_id, message)` posts the message. A gone connection
    (HTTP 410) is logged and acknowledged; other AWS errors are re-raised so SQS retries.
 
 A missing environment variable raises `KeyError`, which propagates unchanged so the
@@ -174,7 +180,14 @@ A missing `detail` is treated the same way.
 
 ## Messages
 
-**Input** (`RESULT_QUEUE_URL`). `status` must be `COMPLETED` or `FAILED`:
+**Input** (`RESULT_QUEUE_URL`). `status` must be `PAINTED`, `COMPLETED` or `FAILED`. The
+paint Lambda sends `PAINTED` once the painted image is stored and the guide-creation message
+is sent; the bedrock Lambda sends `COMPLETED` once the colour list is stored. The queue is a
+standard queue, so `PAINTED` can arrive twice or after `COMPLETED`; the client must tolerate
+that.
+```json
+{"jobId": "<uuid>", "status": "PAINTED"}
+```
 ```json
 {"jobId": "<uuid>", "status": "COMPLETED"}
 ```
@@ -184,8 +197,17 @@ Lambda (`Guide generation failed: <ExceptionClassName>`) also carries the reason
 {"jobId": "<uuid>", "status": "FAILED", "message": "Guide generation failed: <ExceptionClassName>"}
 ```
 
-**WebSocket output** (for non-`COMPLETED` statuses only `jobId`, `status` and the
-optional `message` are sent):
+**WebSocket output.** `PAINTED` sends only the image URL, so the client can show the image
+before the colours are ready:
+```json
+{
+  "jobId": "<uuid>",
+  "status": "PAINTED",
+  "imageUrl": "<presigned_url_to_image_0.png>"
+}
+```
+`COMPLETED` sends both URLs (for `FAILED` only `jobId`, `status` and the optional `message`
+are sent):
 ```json
 {
   "jobId": "<uuid>",

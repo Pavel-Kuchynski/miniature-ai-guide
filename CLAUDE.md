@@ -19,13 +19,13 @@ Frontend (S3 static hosting, Cognito login)
                                            │ paint queue
                                            ▼
                                          paint              OpenAI paints the image → PAINTED
-                                           │ guide-creation queue
+                                           │ guide-creation queue (+ "image ready" message to the result queue)
                                            ▼
                                          bedrock            Bedrock extracts colours → COMPLETED
                                            │ result queue
                                            ▼
-                                         result             Vallejo matching, presigned URLs,
-                                                            pushes result to the client's WebSocket
+                                         result             PAINTED: presigned image URL → WebSocket (image first);
+                                                            COMPLETED: Vallejo matching, presigned URLs → WebSocket
   WebSocket $disconnect              → close_connection     removes connection metadata
 ```
 
@@ -37,9 +37,9 @@ Frontend (S3 static hosting, Cognito login)
 | `backend/open_connection/`  | Lambda for the WebSocket `$connect` route: validates the Cognito JWT and the job, stores connection metadata in DynamoDB.|
 | `backend/close_connection/` | Lambda for the WebSocket `$disconnect` route: cleans up connection metadata in DynamoDB.|
 | `backend/start_job/`        | Lambda function that initiates guide creation: validates job exists and is in "UPLOADED" status, verifies exactly 1 image uploaded to S3, updates job status to "IN_PROGRESS" (optionally storing the user's instruction), and triggers the paint step via SQS message.|
-| `backend/paint/`            | SQS-triggered Lambda: generates the painted image with OpenAI, stores it in S3 (`painted_images/<jobId>/image_0.png`), sets status "PAINTED" and notifies the guide-creation queue; on failure sets "FAILED" and sends a message to the result queue.|
+| `backend/paint/`            | SQS-triggered Lambda: generates the painted image with OpenAI, stores it in S3 (`painted_images/<jobId>/image_0.png`), sets status "PAINTED", notifies the guide-creation queue and then sends a best-effort `{jobId, status: "PAINTED"}` "image ready" message to the result queue; on failure sets "FAILED" and sends a message to the result queue.|
 | `backend/bedrock/`          | SQS-triggered Lambda: sends the painted image to Amazon Bedrock for the colour list, stores `result.json`, notifies the result queue and sets status "COMPLETED".|
-| `backend/result/`           | SQS-triggered Lambda: enriches the colour list with the nearest Vallejo paints (`result_vallejo.json`), creates presigned URLs and pushes the result to the client's WebSocket.|
+| `backend/result/`           | SQS-triggered Lambda: on "PAINTED" presigns only the painted image and pushes it to the client's WebSocket; on "COMPLETED" enriches the colour list with the nearest Vallejo paints (`result_vallejo.json`), creates presigned URLs and pushes the result; on "FAILED" forwards the failure.|
 | `frontend/`                 | S3-hosted static web app (vanilla JavaScript + Vite) for user interaction: Cognito sign-in, upload one image, start generation, and view the painted image and Vallejo colour list. Includes auth, API client, S3 upload, WebSocket updates, and validation modules.|
 | `.github/workflows/`        | `run_unit_tests.yml` (PR test matrix over `backend/*/tests` plus frontend tests), one `deploy_*.yml` per Lambda, and `deploy-frontend.yml`.|
 | `docs/`                     | Architecture diagram (`Architecture design.drawio`), IAM roles/permissions, S3 CORS setup, and the OpenAI/Bedrock prompt files.|

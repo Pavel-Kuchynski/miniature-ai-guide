@@ -45,6 +45,7 @@ vi.mock("./websocketClient.js", async () => {
     closeGenerationWebSocket: vi.fn(),
     parseResultMessage: actual.parseResultMessage,
     RESULT_STATUS_COMPLETED: actual.RESULT_STATUS_COMPLETED,
+    RESULT_STATUS_PAINTED: actual.RESULT_STATUS_PAINTED,
     WebSocketError,
   };
 });
@@ -1228,6 +1229,265 @@ describe("Result rendering from WebSocket message", () => {
     );
     expect(closeGenerationWebSocket).toHaveBeenCalledWith(websocket);
   });
+
+  describe("painted image before the colours", () => {
+    const PAINTED = {
+      jobId: "uuid-1",
+      status: "PAINTED",
+      imageUrl: "https://s3/image_0.png",
+    };
+    const IMAGE_READY_TEXT = "Image is ready. Analysing colours…";
+
+    const resultImage = (container) =>
+      container.querySelector(
+        "[data-role='result-pane'] [data-role='result-image']",
+      );
+
+    // The selected file's preview also uses object URLs, so give the result
+    // image its own URL and start counting after the preview was created.
+    beforeEach(() => {
+      URL.createObjectURL = vi.fn((object) =>
+        object instanceof File ? "blob:preview" : "blob:result",
+      );
+    });
+
+    async function start() {
+      const started = await startGeneration();
+      URL.createObjectURL.mockClear();
+      URL.revokeObjectURL.mockClear();
+      return started;
+    }
+
+    it("shows the image at once, with the info message and no colour table, and keeps the WebSocket open", async () => {
+      fetchResultImage.mockResolvedValue(new Blob(["png"]));
+      const { container, send } = await start();
+
+      await send(PAINTED);
+
+      expect(fetchResultImage).toHaveBeenCalledWith(PAINTED.imageUrl);
+      expect(fetchResultColors).not.toHaveBeenCalled();
+      expect(resultImage(container).getAttribute("src")).toBe("blob:result");
+      expect(container.querySelector("[data-role='palette-pane']")).toBeNull();
+      const message = container.querySelector(".message--info");
+      expect(message.textContent).toBe(IMAGE_READY_TEXT);
+      expect(message.getAttribute("role")).toBe("status");
+      expect(closeGenerationWebSocket).not.toHaveBeenCalled();
+    });
+
+    it("adds the colour table on COMPLETED, closes the WebSocket and does not download the image again", async () => {
+      fetchResultImage.mockResolvedValue(new Blob(["png"]));
+      fetchResultColors.mockResolvedValue([
+        { detail: "armor", paint: "#2E4A6B" },
+        { detail: "skin", paint: "#C49A6C" },
+      ]);
+      const { container, websocket, send } = await start();
+      await send(PAINTED);
+
+      await send(COMPLETED);
+
+      expect(fetchResultImage).toHaveBeenCalledTimes(1);
+      expect(fetchResultColors).toHaveBeenCalledWith(COMPLETED.resultUrl);
+      expect(URL.createObjectURL).toHaveBeenCalledTimes(1);
+      expect(URL.revokeObjectURL).not.toHaveBeenCalledWith("blob:result");
+      expect(resultImage(container).getAttribute("src")).toBe("blob:result");
+      expect(container.querySelectorAll(".color-swatch")).toHaveLength(2);
+      expect(closeGenerationWebSocket).toHaveBeenCalledWith(websocket);
+    });
+
+    it("keeps the image and shows the error when the colours fail to load after the image", async () => {
+      const { ApiError } = await import("./api.js");
+      fetchResultImage.mockResolvedValue(new Blob(["png"]));
+      fetchResultColors.mockRejectedValue(
+        new ApiError("Could not download the color list."),
+      );
+      const { container, websocket, send } = await start();
+      await send(PAINTED);
+
+      await send(COMPLETED);
+
+      expect(resultImage(container)).not.toBeNull();
+      expect(container.querySelector(".message--error").textContent).toBe(
+        "Could not download the color list.",
+      );
+      expect(container.querySelector("[data-role='palette-pane']")).toBeNull();
+      expect(URL.revokeObjectURL).not.toHaveBeenCalled();
+      expect(closeGenerationWebSocket).toHaveBeenCalledWith(websocket);
+    });
+
+    it("still downloads image and colours when COMPLETED comes without a PAINTED message", async () => {
+      fetchResultImage.mockResolvedValue(new Blob(["png"]));
+      fetchResultColors.mockResolvedValue([
+        { detail: "armor", paint: "#2E4A6B" },
+      ]);
+      const { container, send } = await start();
+
+      await send(COMPLETED);
+
+      expect(fetchResultImage).toHaveBeenCalledTimes(1);
+      expect(URL.createObjectURL).toHaveBeenCalledTimes(1);
+      expect(resultImage(container)).not.toBeNull();
+      expect(container.querySelectorAll(".color-swatch")).toHaveLength(1);
+      expect(container.querySelector(".message").textContent).not.toBe(
+        IMAGE_READY_TEXT,
+      );
+    });
+
+    it("keeps the image, shows the error and closes the WebSocket on FAILED after PAINTED", async () => {
+      fetchResultImage.mockResolvedValue(new Blob(["png"]));
+      const { container, websocket, send } = await start();
+      await send(PAINTED);
+
+      await send({
+        jobId: "uuid-1",
+        status: "FAILED",
+        message: "Guide generation failed: ClientError",
+      });
+
+      expect(resultImage(container).getAttribute("src")).toBe("blob:result");
+      expect(container.querySelector(".message--info")).toBeNull();
+      expect(container.querySelector(".message--error").textContent).toBe(
+        "Generation failed: Guide generation failed: ClientError",
+      );
+      expect(container.querySelector("[data-role='palette-pane']")).toBeNull();
+      expect(URL.revokeObjectURL).not.toHaveBeenCalled();
+      expect(closeGenerationWebSocket).toHaveBeenCalledWith(websocket);
+    });
+
+    it("releases the image when 'Start Over' is pressed after PAINTED", async () => {
+      fetchResultImage.mockResolvedValue(new Blob(["png"]));
+      const { container, websocket, send } = await start();
+      await send(PAINTED);
+
+      container.querySelector("[data-action='reset']").click();
+
+      expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:result");
+      expect(resultImage(container)).toBeNull();
+      expect(
+        container.querySelector("[data-role='file-input']"),
+      ).not.toBeNull();
+      expect(closeGenerationWebSocket).toHaveBeenCalledWith(websocket);
+    });
+
+    it("ignores PAINTED after COMPLETED without a second download or leaked URL", async () => {
+      fetchResultImage.mockResolvedValue(new Blob(["png"]));
+      fetchResultColors.mockResolvedValue([
+        { detail: "armor", paint: "#2E4A6B" },
+      ]);
+      const { container, send } = await start();
+      await send(COMPLETED);
+
+      await send(PAINTED);
+
+      expect(fetchResultImage).toHaveBeenCalledTimes(1);
+      expect(URL.createObjectURL).toHaveBeenCalledTimes(1);
+      expect(URL.revokeObjectURL).not.toHaveBeenCalled();
+      expect(container.querySelectorAll(".color-swatch")).toHaveLength(1);
+      expect(container.querySelector(".message").textContent).not.toBe(
+        IMAGE_READY_TEXT,
+      );
+    });
+
+    it("ignores PAINTED after FAILED", async () => {
+      const { container, send } = await start();
+      await send({ jobId: "uuid-1", status: "FAILED" });
+
+      await send(PAINTED);
+
+      expect(fetchResultImage).not.toHaveBeenCalled();
+      expect(URL.createObjectURL).not.toHaveBeenCalled();
+      expect(resultImage(container)).toBeNull();
+      expect(container.querySelector(".message--error").textContent).toBe(
+        "Generation failed. Please try again.",
+      );
+    });
+
+    it("ignores PAINTED for another job", async () => {
+      const { container, send } = await start();
+
+      await send({ ...PAINTED, jobId: "other-job" });
+
+      expect(fetchResultImage).not.toHaveBeenCalled();
+      expect(URL.createObjectURL).not.toHaveBeenCalled();
+      expect(resultImage(container)).toBeNull();
+      expect(container.querySelector(".message").textContent).not.toBe(
+        IMAGE_READY_TEXT,
+      );
+      expect(closeGenerationWebSocket).not.toHaveBeenCalled();
+    });
+
+    it("ignores PAINTED that arrives after 'Start Over'", async () => {
+      const { container, send } = await start();
+      container.querySelector("[data-action='reset']").click();
+
+      await send(PAINTED);
+
+      expect(fetchResultImage).not.toHaveBeenCalled();
+      expect(URL.createObjectURL).not.toHaveBeenCalled();
+      expect(resultImage(container)).toBeNull();
+      expect(container.querySelector(".message")).toBeNull();
+    });
+
+    it("ignores a duplicate PAINTED without a second download or leaked URL", async () => {
+      fetchResultImage.mockResolvedValue(new Blob(["png"]));
+      const { container, send } = await start();
+      await send(PAINTED);
+
+      await send(PAINTED);
+
+      expect(fetchResultImage).toHaveBeenCalledTimes(1);
+      expect(URL.createObjectURL).toHaveBeenCalledTimes(1);
+      expect(URL.revokeObjectURL).not.toHaveBeenCalled();
+      expect(resultImage(container)).not.toBeNull();
+      expect(closeGenerationWebSocket).not.toHaveBeenCalled();
+    });
+
+    it("shows an error and closes the WebSocket when the image download fails", async () => {
+      const { ApiError } = await import("./api.js");
+      fetchResultImage.mockRejectedValue(
+        new ApiError("Could not download the result image."),
+      );
+      const { container, websocket, send } = await start();
+
+      await send(PAINTED);
+
+      expect(container.querySelector(".message--error").textContent).toBe(
+        "Could not download the result image.",
+      );
+      expect(resultImage(container)).toBeNull();
+      expect(URL.createObjectURL).not.toHaveBeenCalled();
+      expect(closeGenerationWebSocket).toHaveBeenCalledWith(websocket);
+    });
+
+    it("shows a generic error for an unexpected image download failure", async () => {
+      fetchResultImage.mockRejectedValue(new TypeError("boom"));
+      const { container, websocket, send } = await start();
+
+      await send(PAINTED);
+
+      expect(container.querySelector(".message--error").textContent).toBe(
+        "Unexpected error loading the result.",
+      );
+      expect(closeGenerationWebSocket).toHaveBeenCalledWith(websocket);
+    });
+
+    it("opens the enlarged image on the image-ready result and closes it again", async () => {
+      fetchResultImage.mockResolvedValue(new Blob(["png"]));
+      const { container, send } = await start();
+      await send(PAINTED);
+      const overlay = () =>
+        container.querySelector("[data-role='zoom-overlay']");
+
+      container.querySelector("[data-action='zoom-image']").click();
+      expect(
+        overlay().querySelector("[data-role='zoom-image']").getAttribute("src"),
+      ).toBe("blob:result");
+
+      container.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "Escape", bubbles: true }),
+      );
+      expect(overlay()).toBeNull();
+    });
+  });
 });
 
 describe("single message section", () => {
@@ -1861,6 +2121,200 @@ describe("single message section", () => {
       expect(container.querySelector("[data-role='result-image']")).toBeNull();
       expect(container.querySelector("[data-role='palette-pane']")).toBeNull();
       expectFreshViewWithoutMessage(container);
+    });
+
+    describe("painted image before the colours", () => {
+      const PAINTED = {
+        jobId: "uuid-1",
+        status: "PAINTED",
+        imageUrl: "https://s3/image_0.png",
+      };
+
+      // The selected file's preview also uses object URLs, so give the result
+      // image its own URL and start counting after the preview was created.
+      beforeEach(() => {
+        URL.createObjectURL = vi.fn((object) =>
+          object instanceof File ? "blob:preview" : "blob:result",
+        );
+      });
+
+      /** Starts a generation whose instruction request has already succeeded. */
+      async function startGenerationWithSocket(container) {
+        const send = await startGenerating(container, {
+          promise: Promise.resolve(undefined),
+        });
+        await vi.advanceTimersByTimeAsync(0);
+        const websocket = await openGenerationWebSocket.mock.results[0].value;
+        // Let the "Instruction generation started." message expire.
+        await vi.advanceTimersByTimeAsync(MESSAGE_TIMEOUT_MS);
+        URL.createObjectURL.mockClear();
+        URL.revokeObjectURL.mockClear();
+        return { send, websocket };
+      }
+
+      it("creates no object URL when the image arrives after 'Start Over'", async () => {
+        const container = mountView();
+        const { send, websocket } = await startGenerationWithSocket(container);
+        const image = deferred();
+        fetchResultImage.mockReturnValue(image.promise);
+        await send(PAINTED);
+
+        container.querySelector("[data-action='reset']").click();
+        image.resolve(new Blob(["png"]));
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(URL.createObjectURL).not.toHaveBeenCalled();
+        expect(
+          container.querySelector("[data-role='result-image']"),
+        ).toBeNull();
+        expect(closeGenerationWebSocket).toHaveBeenCalledWith(websocket);
+        expectFreshViewWithoutMessage(container);
+      });
+
+      it("shows no message when the image download fails after 'Start Over'", async () => {
+        const container = mountView();
+        const { send } = await startGenerationWithSocket(container);
+        const image = deferred();
+        fetchResultImage.mockReturnValue(image.promise);
+        await send(PAINTED);
+        const { ApiError } = await import("./api.js");
+
+        container.querySelector("[data-action='reset']").click();
+        image.reject(new ApiError("Could not download the result image."));
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(URL.createObjectURL).not.toHaveBeenCalled();
+        expectFreshViewWithoutMessage(container);
+      });
+
+      it("ignores a late image when COMPLETED already showed the result", async () => {
+        const container = mountView();
+        const { send, websocket } = await startGenerationWithSocket(container);
+        const slowImage = deferred();
+        fetchResultImage
+          .mockReturnValueOnce(slowImage.promise)
+          .mockResolvedValueOnce(new Blob(["final"]));
+        fetchResultColors.mockResolvedValue([
+          { detail: "armor", paint: "#2E4A6B" },
+        ]);
+        await send(PAINTED);
+        await send(COMPLETED);
+        expect(URL.createObjectURL).toHaveBeenCalledTimes(1);
+        closeGenerationWebSocket.mockClear();
+
+        slowImage.resolve(new Blob(["late"]));
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(URL.createObjectURL).toHaveBeenCalledTimes(1);
+        expect(URL.revokeObjectURL).not.toHaveBeenCalled();
+        expect(container.querySelectorAll(".color-swatch")).toHaveLength(1);
+        expect(message(container)).toBeNull();
+        expect(closeGenerationWebSocket).not.toHaveBeenCalledWith(websocket);
+      });
+
+      it("ignores a failed image download when COMPLETED already showed the result", async () => {
+        const container = mountView();
+        const { send } = await startGenerationWithSocket(container);
+        const slowImage = deferred();
+        fetchResultImage
+          .mockReturnValueOnce(slowImage.promise)
+          .mockResolvedValueOnce(new Blob(["final"]));
+        fetchResultColors.mockResolvedValue([
+          { detail: "armor", paint: "#2E4A6B" },
+        ]);
+        await send(PAINTED);
+        await send(COMPLETED);
+        closeGenerationWebSocket.mockClear();
+        const { ApiError } = await import("./api.js");
+
+        slowImage.reject(new ApiError("Could not download the result image."));
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(
+          container.querySelector("[data-role='result-image']"),
+        ).not.toBeNull();
+        expect(container.querySelectorAll(".color-swatch")).toHaveLength(1);
+        expect(message(container)).toBeNull();
+        expect(closeGenerationWebSocket).not.toHaveBeenCalled();
+      });
+
+      it("ignores a late image when FAILED already ended the job", async () => {
+        const container = mountView();
+        const { send } = await startGenerationWithSocket(container);
+        const slowImage = deferred();
+        fetchResultImage.mockReturnValue(slowImage.promise);
+        await send(PAINTED);
+        await send({ jobId: "uuid-1", status: "FAILED" });
+
+        slowImage.resolve(new Blob(["late"]));
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(URL.createObjectURL).not.toHaveBeenCalled();
+        expect(
+          container.querySelector("[data-role='result-image']"),
+        ).toBeNull();
+        expect(message(container).textContent).toBe(
+          "Generation failed. Please try again.",
+        );
+      });
+
+      it("revokes the shown image and ignores the colours when 'Start Over' comes during their download", async () => {
+        const container = mountView();
+        const { send } = await startGenerationWithSocket(container);
+        fetchResultImage.mockResolvedValue(new Blob(["png"]));
+        const colors = deferred();
+        fetchResultColors.mockReturnValue(colors.promise);
+        await send(PAINTED);
+        await send(COMPLETED);
+        expect(
+          container.querySelector("[data-role='result-image']"),
+        ).not.toBeNull();
+        closeGenerationWebSocket.mockClear();
+
+        container.querySelector("[data-action='reset']").click();
+        colors.resolve([{ detail: "armor", paint: "#2E4A6B" }]);
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:result");
+        expect(URL.createObjectURL).toHaveBeenCalledTimes(1);
+        expect(
+          container.querySelector("[data-role='palette-pane']"),
+        ).toBeNull();
+        expectFreshViewWithoutMessage(container);
+      });
+
+      it("keeps the image-ready message when the instruction request resolves after it", async () => {
+        const container = mountView();
+        const instruction = deferred();
+        const send = await startGenerating(container, instruction);
+        fetchResultImage.mockResolvedValue(new Blob(["png"]));
+        await send(PAINTED);
+
+        instruction.resolve(undefined);
+        await vi.advanceTimersByTimeAsync(0);
+
+        expect(message(container).textContent).toBe(
+          "Image is ready. Analysing colours…",
+        );
+        expect(message(container).classList.contains("message--info")).toBe(
+          true,
+        );
+      });
+
+      it("dismisses the image-ready message after 10 seconds and keeps the image", async () => {
+        const container = mountView();
+        const { send } = await startGenerationWithSocket(container);
+        fetchResultImage.mockResolvedValue(new Blob(["png"]));
+        await send(PAINTED);
+        expect(message(container)).not.toBeNull();
+
+        await vi.advanceTimersByTimeAsync(MESSAGE_TIMEOUT_MS);
+
+        expect(message(container)).toBeNull();
+        expect(
+          container.querySelector("[data-role='result-image']"),
+        ).not.toBeNull();
+      });
     });
 
     it("keeps the failure message when a FAILED push arrives before the instruction request resolves", async () => {

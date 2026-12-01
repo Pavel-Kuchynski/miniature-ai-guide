@@ -173,8 +173,12 @@ Nothing in `src/` may log a credential. Concretely:
    `WISHES_MAX_LENGTH` in `src/uploadView.js`). The wishes text is sent as `instruction` in
    `POST /jobs/<jobId>/instruction`. Once that request is sent, the textarea is disabled (no
    editing or focus) until "Start Over" resets the view.
-   Clicking the processed result image opens it enlarged in an overlay dialog
-   (`data-role="zoom-overlay"`); it closes via the × button, a click on the backdrop, or Escape.
+   The painted image appears in the result pane as soon as it is ready, before the colours
+   are known; the palette pane is added later, with the final result (see "Result rendering"
+   below).
+   Clicking the processed result image, including the early one, opens it enlarged in an
+   overlay dialog (`data-role="zoom-overlay"`); it closes via the × button, a click on the
+   backdrop, or Escape.
 2. On "Upload image", the view calls `requestUploadUrls` (`src/api.js`) to get 1 presigned S3
    `PUT` URL under a UUID folder. The backend (`backend/lambda_upload`) must be updated
    separately to return a single upload item; `api.js` rejects any other count.
@@ -214,9 +218,12 @@ go through one message section, rendered once under the actions row
 - A message disappears on its own after 10 seconds (`MESSAGE_TIMEOUT_MS`). Re-renders, such
   as upload progress, do not extend that time.
 - "Start Over", choosing a new file and removing the image clear the message immediately.
+- When the painted image arrives, the section shows the info message "Image is ready.
+  Analysing colours…" for the usual 10 seconds. The instruction-started message
+  ("Instruction generation started.") does not replace it when the image arrives first.
 - After a generation or download failure the result pane shows the placeholder ("The
-  processed result will appear here."); the error text is in the message section, not in
-  the pane.
+  processed result will appear here."), unless the painted image was already shown: then
+  the image stays. The error text is in the message section, not in the pane.
 
 ### Assumptions made (flag before deploying)
 
@@ -343,21 +350,34 @@ exclusively through documented API Gateway endpoints secured by Cognito:
   (`POST /jobs/<jobId>/instruction`, JSON body `{ "instruction": "<wishes text>" }`). All three
   are chained behind the single **✨ Generate New Vision** button in `src/uploadView.js` (see above).
 - **Result rendering**: the backend pushes `{ jobId, status, resultUrl, imageUrl, message? }` over the
-  WebSocket (validated by `parseResultMessage` in `src/websocketClient.js`). For `COMPLETED`,
-  `uploadView.js` downloads the PNG (`fetchResultImage`) and the paint list
-  (`fetchResultColors`, `{ colors: [{ detail, paint, quantity?, vallejo_color? }] }`) from the presigned S3 URLs via
-  `src/api.js`, shows the image in the result pane and the paints as a table of color
-  swatches with detail names in the separate palette frame, then closes the WebSocket. The
+  WebSocket (validated by `parseResultMessage` in `src/websocketClient.js`). Two messages
+  normally arrive per job. First `PAINTED` (`{ jobId, status, imageUrl }`, the painting is
+  done, the colours are not): `uploadView.js` downloads only the PNG (`fetchResultImage`),
+  shows it in the result pane (zoom works on it), shows the info message "Image is ready.
+  Analysing colours…" and keeps the WebSocket open; no palette is shown yet. It is handled only
+  while no result has started: a `PAINTED` that arrives twice, after `COMPLETED` or a failure,
+  after "Start Over", or for another job is ignored and leaves no object URL behind. Then
+  `COMPLETED`: `uploadView.js` downloads the paint list
+  (`fetchResultColors`, `{ colors: [{ detail, paint, quantity?, vallejo_color? }] }`) from the presigned S3 URL via
+  `src/api.js`, keeps the image that is already shown (no second download, no flicker) and
+  shows the paints as a table of color
+  swatches with detail names in the separate palette frame, then closes the WebSocket. When no
+  `PAINTED` message came first, `COMPLETED` downloads the PNG too and shows both, as before. The
   result JSON has one entry per Vallejo paint: `detail` is a comma-joined list of the details
   sharing that paint, and `quantity` is how many details share it. `fetchResultColors` returns
   `quantity` only when it is a positive integer; when it is absent (older results) or invalid
   the field is left off and no badge is shown. The palette shows a `×N` badge next to the
   detail list when `quantity > 1`. Each swatch uses the nearest Vallejo paint hex, with its
-  reference and name below, when `vallejo_color` is present. A non-`COMPLETED` status (for example `FAILED`) shows `Generation failed: <message>` in the
+  reference and name below, when `vallejo_color` is present. A status that is neither
+  `COMPLETED` nor `PAINTED` (for example `FAILED`) shows `Generation failed: <message>` in the
   message section as a red error (every such status, not only `FAILED`), using the backend's
   optional `message` (a generic text when it is absent), and closes the WebSocket. A failed
-  download shows a red error message in the same section and also closes the WebSocket. In
-  both cases the result pane shows the placeholder.
+  download (of the early image, or of the final result) shows a red error message in the same
+  section and also closes the WebSocket. In all these cases the result pane shows the
+  placeholder, except that an image already shown from `PAINTED` stays (a `FAILED` or a
+  failed colour download after the image keeps the picture). Every object URL created for the
+  image is revoked when it is replaced, cleared (new file, remove image, "Start Over") or
+  when a download finishes after the user left the job.
   The presigned URLs are fetched cross-origin, so the paint S3 bucket needs a CORS rule
   allowing `GET` from the site origin.
 
