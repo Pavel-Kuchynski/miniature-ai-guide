@@ -1,9 +1,10 @@
 """Tests for the result Lambda handler.
 
-Covers SQS message parsing and status validation, presigned URL generation, Vallejo colour
-matching and grouping, the missing-result-file (`NoSuchKey`) data failure, connectionId
-lookup (including the strongly consistent read), WebSocket delivery, and the orchestration
-flow including failure paths.
+Covers SQS message parsing and status validation, presigned URL generation (result files and
+the image alone), Vallejo colour matching and grouping, the missing-result-file (`NoSuchKey`)
+data failure, connectionId lookup (including the strongly consistent read), WebSocket
+delivery, and the orchestration flow including failure paths and the image-only `PAINTED`
+message.
 """
 
 import copy
@@ -18,6 +19,7 @@ from moto import mock_aws
 import handler
 from handler import (
     find_vallejo_colors,
+    generate_image_url,
     generate_result_urls,
     get_connection_id,
     lambda_handler,
@@ -82,7 +84,7 @@ class TestParseMessage:
             ResultMessage(job_id=JOB_ID, status=JobStatus.COMPLETED)
         )
 
-    @pytest.mark.parametrize("status", ["COMPLETED", "FAILED"])
+    @pytest.mark.parametrize("status", ["COMPLETED", "FAILED", "PAINTED"])
     def test_status_is_a_job_status_member(self, status):
         """A known status is returned as a `JobStatus` member, not a raw string."""
         assert parse_message(_event({"jobId": JOB_ID, "status": status})).status is (
@@ -124,7 +126,7 @@ class TestParseMessage:
         assert parse_message(event) is None
 
     @pytest.mark.parametrize(
-        "status", ["PAINTED", "IN_PROGRESS", "completed", "UNKNOWN", "COMPLETED FAILED"]
+        "status", ["UPLOADED", "IN_PROGRESS", "completed", "UNKNOWN", "COMPLETED FAILED"]
     )
     def test_rejects_status_that_is_not_a_job_status(self, status):
         """Unknown statuses are rejected so they never reach the WebSocket push."""
@@ -143,6 +145,31 @@ class TestGenerateResultUrls:
         monkeypatch.delenv("PAINT_BUCKET_NAME")
         with pytest.raises(KeyError):
             generate_result_urls(JOB_ID)
+
+
+class TestGenerateImageUrl:
+    @mock_aws
+    def test_returns_presigned_url_for_the_image_only(self):
+        url = generate_image_url(JOB_ID)
+        assert f"painted_images/{JOB_ID}/image_0.png" in url
+        assert PAINT_BUCKET in url
+        assert "result_vallejo.json" not in url
+
+    def test_presigns_get_object_with_the_shared_expiry(self):
+        s3 = MagicMock()
+        s3.generate_presigned_url.return_value = "i"
+        with patch("handler._get_client", return_value=s3):
+            assert generate_image_url(JOB_ID) == "i"
+        s3.generate_presigned_url.assert_called_once_with(
+            "get_object",
+            Params={"Bucket": PAINT_BUCKET, "Key": f"painted_images/{JOB_ID}/image_0.png"},
+            ExpiresIn=handler.PRESIGNED_URL_TTL_SECONDS,
+        )
+
+    def test_missing_paint_bucket_name_env_var_raises_key_error(self, monkeypatch):
+        monkeypatch.delenv("PAINT_BUCKET_NAME")
+        with pytest.raises(KeyError):
+            generate_image_url(JOB_ID)
 
 
 PALETTE_CSV = (
@@ -421,6 +448,7 @@ class TestSendToConnection:
 
 class TestLambdaHandler:
     COMPLETED = {"jobId": JOB_ID, "status": "COMPLETED"}
+    PAINTED = {"jobId": JOB_ID, "status": "PAINTED"}
 
     def test_sends_urls_for_completed_job(self):
         with patch("handler.get_connection_id", return_value=CONNECTION_ID), patch(
@@ -444,6 +472,83 @@ class TestLambdaHandler:
         presign.assert_not_called()
         send.assert_called_once_with(CONNECTION_ID, {"jobId": JOB_ID, "status": "FAILED"})
 
+    def test_sends_only_image_url_for_painted_job(self):
+        """PAINTED carries just the image URL: no result URL, no Vallejo step, no extra keys."""
+        with patch("handler.get_connection_id", return_value=CONNECTION_ID), patch(
+            "handler.store_vallejo_result"
+        ) as store, patch("handler.generate_result_urls") as result_urls, patch(
+            "handler.generate_image_url", return_value="i"
+        ) as image_url, patch("handler.send_to_connection", return_value=True) as send:
+            lambda_handler(_event(self.PAINTED), None)
+        store.assert_not_called()
+        result_urls.assert_not_called()
+        image_url.assert_called_once_with(JOB_ID)
+        send.assert_called_once_with(
+            CONNECTION_ID, {"jobId": JOB_ID, "status": "PAINTED", "imageUrl": "i"}
+        )
+
+    def test_painted_job_does_not_read_or_write_result_files(self, env):
+        """With real S3 and no result.json, PAINTED still succeeds and leaves the bucket empty."""
+        with mock_aws():
+            s3 = boto3.client("s3", region_name="us-east-1")
+            s3.create_bucket(Bucket=PAINT_BUCKET)
+            dynamodb = boto3.client("dynamodb", region_name="us-east-1")
+            dynamodb.create_table(
+                TableName=TABLE_NAME,
+                KeySchema=[{"AttributeName": "jobId", "KeyType": "HASH"}],
+                AttributeDefinitions=[{"AttributeName": "jobId", "AttributeType": "S"}],
+                BillingMode="PAY_PER_REQUEST",
+            )
+            dynamodb.put_item(
+                TableName=TABLE_NAME,
+                Item={"jobId": {"S": JOB_ID}, "connectionId": {"S": CONNECTION_ID}},
+            )
+            with patch("handler.send_to_connection", return_value=True) as send:
+                lambda_handler(_event(self.PAINTED), None)
+            stored_keys = s3.list_objects_v2(Bucket=PAINT_BUCKET).get("Contents", [])
+
+        (connection_id, message), _ = send.call_args
+        assert connection_id == CONNECTION_ID
+        assert set(message) == {"jobId", "status", "imageUrl"}
+        assert (message["jobId"], message["status"]) == (JOB_ID, "PAINTED")
+        assert f"painted_images/{JOB_ID}/image_0.png" in message["imageUrl"]
+        assert stored_keys == []
+
+    def test_skips_sending_painted_job_when_it_has_no_connection(self):
+        with patch("handler.get_connection_id", return_value=None), patch(
+            "handler.generate_image_url"
+        ) as image_url, patch("handler.send_to_connection") as send:
+            lambda_handler(_event(self.PAINTED), None)
+        image_url.assert_not_called()
+        send.assert_not_called()
+
+    def test_acknowledges_painted_job_when_connection_is_gone(self, caplog):
+        with patch("handler.get_connection_id", return_value=CONNECTION_ID), patch(
+            "handler.generate_image_url", return_value="i"
+        ), patch("handler.send_to_connection", return_value=False):
+            lambda_handler(_event(self.PAINTED), None)
+        assert [
+            record.stage for record in caplog.records if record.levelname == "WARNING"
+        ] == ["send"]
+
+    def test_reraises_image_presign_errors_for_painted_job(self, caplog):
+        with patch("handler.get_connection_id", return_value=CONNECTION_ID), patch(
+            "handler.generate_image_url", side_effect=_client_error("AccessDenied")
+        ), patch("handler.send_to_connection") as send:
+            with pytest.raises(ClientError):
+                lambda_handler(_event(self.PAINTED), None)
+        send.assert_not_called()
+        failure = next(record for record in caplog.records if record.levelname == "ERROR")
+        assert (failure.stage, failure.jobId) == ("presign", JOB_ID)
+        assert failure.exc_info is not None
+
+    def test_reraises_send_errors_for_painted_job(self):
+        with patch("handler.get_connection_id", return_value=CONNECTION_ID), patch(
+            "handler.generate_image_url", return_value="i"
+        ), patch("handler.send_to_connection", side_effect=_client_error("Forbidden")):
+            with pytest.raises(ClientError):
+                lambda_handler(_event(self.PAINTED), None)
+
     def test_forwards_failure_message_for_failed_job(self):
         event = _event({"jobId": JOB_ID, "status": "FAILED", "message": "Painting failed: X"})
         with patch("handler.get_connection_id", return_value=CONNECTION_ID), patch(
@@ -465,7 +570,7 @@ class TestLambdaHandler:
             "handler.send_to_connection"
         ) as send:
             with pytest.raises(ValueError):
-                lambda_handler(_event({"jobId": JOB_ID, "status": "PAINTED"}), None)
+                lambda_handler(_event({"jobId": JOB_ID, "status": "IN_PROGRESS"}), None)
         lookup.assert_not_called()
         send.assert_not_called()
 

@@ -844,6 +844,17 @@ describe("parseResultMessage", () => {
     expect(parseResultMessage(JSON.stringify(COMPLETED))).toEqual(COMPLETED);
   });
 
+  it("parses a PAINTED message with the image URL only", () => {
+    const painted = {
+      jobId: "j1",
+      status: "PAINTED",
+      imageUrl: "https://s3/i.png",
+    };
+    expect(
+      parseResultMessage(JSON.stringify({ ...painted, resultUrl: "x" })),
+    ).toEqual(painted);
+  });
+
   it("parses a non-COMPLETED message without URLs", () => {
     expect(
       parseResultMessage(JSON.stringify({ jobId: "j1", status: "FAILED" })),
@@ -884,6 +895,14 @@ describe("parseResultMessage", () => {
     [
       "COMPLETED without resultUrl",
       JSON.stringify({ ...COMPLETED, resultUrl: undefined }),
+    ],
+    [
+      "PAINTED without imageUrl",
+      JSON.stringify({ jobId: "j1", status: "PAINTED" }),
+    ],
+    [
+      "PAINTED with an empty imageUrl",
+      JSON.stringify({ jobId: "j1", status: "PAINTED", imageUrl: "" }),
     ],
   ])("returns null for %s", (_name, data) => {
     expect(parseResultMessage(data)).toBeNull();

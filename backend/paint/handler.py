@@ -4,13 +4,17 @@ Handles painting of previously uploaded reference images. Triggered by SQS.
 Downloads the single reference image from S3, reads the painting prompt from a static S3
 bucket (prefixed with the job's optional user instruction from DynamoDB), calls OpenAI to
 generate a painted image, uploads the result to S3 via a presigned PUT URL, moves the job to
-PAINTED in DynamoDB and sends the guide-creation message.
+PAINTED in DynamoDB, sends the guide-creation message and then an image-ready message
+(`{"jobId", "status": "PAINTED"}`) to the result queue, so the client can show the painted
+image before the colours are ready.
 
 The handler is idempotent under SQS redelivery. A job already PAINTED only re-sends the
-guide-creation message. A job still IN_PROGRESS whose painted image is already stored skips
-the OpenAI call. A painting failure marks the job FAILED and reports it to the result queue.
-A transient failure after painting is re-raised so SQS retries. A permanent guide-creation
-failure marks the job FAILED and reports it.
+guide-creation and image-ready messages. A job still IN_PROGRESS whose painted image is
+already stored skips the OpenAI call. A painting failure marks the job FAILED and reports it
+to the result queue. A transient failure after painting is re-raised so SQS retries. A
+permanent guide-creation failure marks the job FAILED and reports it. The image-ready send
+is best-effort: it is logged and never raised, and it is skipped when painting or the
+guide-creation send fails.
 """
 import base64
 import datetime
@@ -637,6 +641,25 @@ def notify_result_failure(job_id: str, reason: str) -> None:
     )
 
 
+def notify_result_image_ready(job_id: str) -> None:
+    """Send an image-ready (PAINTED) notification to the result SQS queue.
+
+    Args:
+        job_id: The job id to include in the SQS message.
+
+    Raises:
+        botocore.exceptions.ClientError: Propagated on any SQS error.
+        KeyError: If `RESULT_QUEUE_URL` environment variable is not set.
+    """
+    queue_url = os.environ["RESULT_QUEUE_URL"]
+    sqs_client = _get_client("sqs")
+
+    sqs_client.send_message(
+        QueueUrl=queue_url,
+        MessageBody=json.dumps({"jobId": job_id, "status": JobStatus.PAINTED.value}),
+    )
+
+
 def _report_failure(job_id: str, exc: Exception) -> None:
     """Notify the result queue that painting failed, logging instead of raising on error.
 
@@ -656,6 +679,29 @@ def _report_failure(job_id: str, exc: Exception) -> None:
             "Failed to send failure notification to result queue: %s",
             notify_exc,
             extra={"jobId": job_id, "stage": "notify_result_error"},
+        )
+
+
+def _report_image_ready(job_id: str, log: StructuredLoggerAdapter) -> None:
+    """Notify the result queue that the painted image is ready, logging instead of raising.
+
+    The message is best-effort: the final result message carries the image too, so a lost
+    image-ready message only delays the preview. A failed send is logged at
+    `notify_image_ready_error` and swallowed, because re-raising would make SQS redeliver the
+    paint message and re-send the guide-creation message, which could start a second Bedrock
+    call.
+
+    Args:
+        job_id: The job whose painted image is ready.
+        log: Adapter carrying the job's logging context.
+    """
+    try:
+        notify_result_image_ready(job_id)
+    except (ClientError, BotoCoreError, KeyError) as exc:
+        log.exception(
+            "Failed to send image-ready notification to result queue: %s",
+            exc,
+            extra={"stage": "notify_image_ready_error"},
         )
 
 
@@ -728,7 +774,7 @@ def _mark_failed(job_id: str, expected_status: JobStatus = JobStatus.IN_PROGRESS
         )
 
 
-def _send_guide_creation(job_id: str, log: StructuredLoggerAdapter) -> None:
+def _send_guide_creation(job_id: str, log: StructuredLoggerAdapter) -> bool:
     """Send the guide-creation message, retrying transient errors and failing permanent ones.
 
     A transient error (throttling, 5xx, connection failure) is logged and re-raised. The job
@@ -739,6 +785,10 @@ def _send_guide_creation(job_id: str, log: StructuredLoggerAdapter) -> None:
     Args:
         job_id: The job to notify about.
         log: Adapter carrying the job's logging context.
+
+    Returns:
+        True when the message was sent. False after a permanent error, when the job was
+        marked FAILED and reported, so the caller must not send the image-ready message.
 
     Raises:
         botocore.exceptions.ClientError: A transient SQS error, re-raised so SQS retries.
@@ -757,28 +807,36 @@ def _send_guide_creation(job_id: str, log: StructuredLoggerAdapter) -> None:
             raise
         _mark_failed(job_id, expected_status=JobStatus.PAINTED)
         _report_failure(job_id, exc)
+        return False
+    return True
 
 
 def lambda_handler(event: Dict[str, Any], context: Any) -> None:
-    """Orchestrate paint job: paint, upload, mark PAINTED, notify guide creation.
+    """Orchestrate paint job: paint, upload, mark PAINTED, notify guide creation and result.
 
     Triggered by SQS. Parses jobId from the SQS message body and reads the job with `get_job`.
     The job's status decides the path:
 
     - `PAINTED` (redelivery after the PAINTED write): skip painting and only re-send the
-      guide-creation message (see `_send_guide_creation`).
+      guide-creation message (see `_send_guide_creation`) and the image-ready message.
     - `IN_PROGRESS`: if the painted image is already stored (`_painted_image_exists`), skip
       the OpenAI call, otherwise paint the reference image (see `_paint_reference_image`) and
-      upload it. Then write PAINTED and send the guide-creation message.
+      upload it. Then write PAINTED, send the guide-creation message and the image-ready
+      message.
     - Any other status is rejected (`ValueError`, DLQ).
+
+    The image-ready message (`jobId`, `status` PAINTED) goes to the result queue after the
+    guide-creation message, so Bedrock is never delayed by it. It is sent only when the
+    guide-creation message was sent, and a failed send is logged and swallowed (see
+    `_report_image_ready`).
 
     A painting or upload failure marks the job FAILED and sends a FAILED message
     (`jobId`, `status`, `message`) to the result queue, then returns without raising. A
     transient failure of the PAINTED write or of the guide-creation send is re-raised so SQS
     retries, and the retry does not repeat the OpenAI call. A permanent guide-creation
-    failure marks the job FAILED from PAINTED and reports it. `KeyError` for missing
-    configuration is re-raised before the broad painting handler, so it is never reported as
-    a job failure.
+    failure marks the job FAILED from PAINTED and reports it, without an image-ready message.
+    `KeyError` for missing configuration is re-raised before the broad painting handler, so
+    it is never reported as a job failure.
 
     Args:
         event: SQS Lambda event with `Records[0].body` containing `{"jobId": "<uuid>"}`.
@@ -818,7 +876,8 @@ def lambda_handler(event: Dict[str, Any], context: Any) -> None:
             "Job already PAINTED; re-sending guide creation message",
             extra={"stage": "redelivery"},
         )
-        _send_guide_creation(job_id, log)
+        if _send_guide_creation(job_id, log):
+            _report_image_ready(job_id, log)
         log.info("Successfully completed paint job", extra={"stage": "complete"})
         return
 
@@ -858,5 +917,6 @@ def lambda_handler(event: Dict[str, Any], context: Any) -> None:
         )
         raise
 
-    _send_guide_creation(job_id, log)
+    if _send_guide_creation(job_id, log):
+        _report_image_ready(job_id, log)
     log.info("Successfully completed paint job", extra={"stage": "complete"})

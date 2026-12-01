@@ -1,7 +1,9 @@
 // Upload Image view: file selection + preview, requesting a presigned S3
 // URL, uploading the single reference image with progress, and surfacing
 // errors at every step. The image preview is shown on the left and an empty
-// result pane on the right, reserved for the processed result. Rendered as plain DOM/innerHTML — no
+// result pane on the right, reserved for the processed result. The painted image
+// appears there as soon as the early `PAINTED` WebSocket message arrives; the colour
+// table is added by the final `COMPLETED` message. Rendered as plain DOM/innerHTML — no
 // framework is used in this project (see frontend/README.md).
 
 import {
@@ -18,6 +20,7 @@ import {
   closeGenerationWebSocket,
   parseResultMessage,
   RESULT_STATUS_COMPLETED,
+  RESULT_STATUS_PAINTED,
   WebSocketError,
 } from "./websocketClient.js";
 import { REQUIRED_FILE_COUNT, validateSelectedFiles } from "./validation.js";
@@ -31,10 +34,14 @@ const PHASE = {
 
 const RESULT_STATUS = {
   IDLE: "idle",
-  LOADING: "loading",
+  IMAGE_LOADING: "image-loading", // painted image is downloading, nothing shown yet
+  IMAGE_READY: "image-ready", // painted image shown, colours still pending
+  LOADING: "loading", // final result is downloading
   SUCCESS: "success",
-  ERROR: "error",
+  ERROR: "error", // keeps the painted image when one was already shown
 };
+
+const IMAGE_READY_MESSAGE = "Image is ready. Analysing colours…";
 
 const INSTRUCTION_STATUS = {
   IDLE: "idle",
@@ -127,15 +134,22 @@ export function mountUploadView(container) {
   }
 
   /**
-   * Handle a result message from the status WebSocket: download the image and
-   * paint list, show them, and close the connection. The connection is closed
-   * for any terminal message (including failures) for the current job; messages
-   * for other jobs or malformed messages are ignored.
+   * Handle a result message from the status WebSocket. `PAINTED` shows the
+   * painted image right away and keeps the connection open; `COMPLETED` adds the
+   * colour list (downloading the image too when `PAINTED` never showed it) and
+   * closes the connection. Failures keep an image that is already shown and
+   * close the connection. Messages for other jobs, malformed messages and a
+   * `PAINTED` that is late or repeated are ignored.
    */
   async function handleResultMessage(jobId, websocket, event) {
     const message = parseResultMessage(event.data);
     if (!message || message.jobId !== jobId || state.folder !== jobId) return;
     const session = sessionId;
+
+    if (message.status === RESULT_STATUS_PAINTED) {
+      await showPaintedImage(message.imageUrl, websocket, session);
+      return;
+    }
 
     if (message.status !== RESULT_STATUS_COMPLETED) {
       setState({ resultStatus: RESULT_STATUS.ERROR });
@@ -149,30 +163,81 @@ export function mountUploadView(container) {
       return;
     }
 
-    setState({ resultStatus: RESULT_STATUS.LOADING });
+    // The image from `PAINTED` stays as it is (no flicker, no second download);
+    // only the colours are fetched then.
+    const hasShownImage = state.resultStatus === RESULT_STATUS.IMAGE_READY;
+    const pendingStatus = hasShownImage
+      ? RESULT_STATUS.IMAGE_READY
+      : RESULT_STATUS.LOADING;
+    if (!hasShownImage) setState({ resultStatus: RESULT_STATUS.LOADING });
     try {
       const [imageBlob, colors] = await Promise.all([
-        fetchResultImage(message.imageUrl),
+        hasShownImage ? null : fetchResultImage(message.imageUrl),
         fetchResultColors(message.resultUrl),
       ]);
-      if (session !== sessionId) return; // user left the job meanwhile
+      // The user left the job, or a failure / duplicate settled it meanwhile.
+      if (session !== sessionId || state.resultStatus !== pendingStatus) return;
+      let resultImageUrl = state.resultImageUrl;
+      if (imageBlob) {
+        // Release an image URL still held from an earlier message.
+        if (resultImageUrl) URL.revokeObjectURL(resultImageUrl);
+        resultImageUrl = URL.createObjectURL(imageBlob);
+      }
       setState({
         resultStatus: RESULT_STATUS.SUCCESS,
-        resultImageUrl: URL.createObjectURL(imageBlob),
+        resultImageUrl,
         resultColors: colors,
         isPaletteVisible: colors.length > 0,
       });
     } catch (error) {
-      if (session !== sessionId) return;
-      const text =
-        error instanceof ApiError
-          ? error.message
-          : "Unexpected error loading the result.";
+      if (session !== sessionId || state.resultStatus !== pendingStatus) return;
       setState({ resultStatus: RESULT_STATUS.ERROR });
-      showMessage(MESSAGE_TYPE.ERROR, text);
+      showMessage(MESSAGE_TYPE.ERROR, resultErrorText(error));
     } finally {
       closeGenerationWebSocket(websocket);
     }
+  }
+
+  /**
+   * Download and show the painted image from an early `PAINTED` message. Runs
+   * only while no result has started (a late or repeated message is ignored).
+   * The socket stays open, since the colours still arrive with `COMPLETED`; it
+   * is closed only when the download fails. The object URL is created only
+   * after the checks that follow the download, so an ignored or stale download
+   * leaves nothing to release.
+   */
+  async function showPaintedImage(imageUrl, websocket, session) {
+    if (state.resultStatus !== RESULT_STATUS.IDLE) return;
+
+    setState({ resultStatus: RESULT_STATUS.IMAGE_LOADING });
+    try {
+      const imageBlob = await fetchResultImage(imageUrl);
+      // The user left the job, or `COMPLETED` / a failure settled it meanwhile.
+      if (isStaleImageDownload(session)) return;
+      setState({
+        resultStatus: RESULT_STATUS.IMAGE_READY,
+        resultImageUrl: URL.createObjectURL(imageBlob),
+      });
+      showMessage(MESSAGE_TYPE.INFO, IMAGE_READY_MESSAGE);
+    } catch (error) {
+      if (isStaleImageDownload(session)) return;
+      setState({ resultStatus: RESULT_STATUS.ERROR });
+      showMessage(MESSAGE_TYPE.ERROR, resultErrorText(error));
+      closeGenerationWebSocket(websocket);
+    }
+  }
+
+  function isStaleImageDownload(session) {
+    return (
+      session !== sessionId ||
+      state.resultStatus !== RESULT_STATUS.IMAGE_LOADING
+    );
+  }
+
+  function resultErrorText(error) {
+    return error instanceof ApiError
+      ? error.message
+      : "Unexpected error loading the result.";
   }
 
   function revokePreviews(files) {
@@ -354,8 +419,8 @@ export function mountUploadView(container) {
           `WebSocket connection warning: ${websocketFailure}`,
         );
       } else if (state.resultStatus === RESULT_STATUS.IDLE) {
-        // A result push that already arrived (for example a fast failure)
-        // keeps its message.
+        // A result push that already arrived (an image-ready push or a fast
+        // failure) keeps its message: only an untouched result state gets this one.
         showMessage(MESSAGE_TYPE.INFO, "Instruction generation started.");
       }
     } catch (error) {
@@ -635,7 +700,7 @@ function renderTemplate(state) {
     : "";
 
   return `
-    ${isImageZoomed && resultStatus === RESULT_STATUS.SUCCESS ? renderZoomOverlay(resultImageUrl) : ""}
+    ${isImageZoomed && isResultImageShown({ resultStatus, resultImageUrl }) ? renderZoomOverlay(resultImageUrl) : ""}
     ${selectorSection}
     ${workspaceSection}
     ${actionsSection}
@@ -653,15 +718,30 @@ function renderZoomOverlay(resultImageUrl) {
     </div>`;
 }
 
+// The painted image is shown once it is ready (colours may still be pending) and
+// stays after a failure that came when it was already shown.
+function isResultImageShown({ resultStatus, resultImageUrl }) {
+  return (
+    Boolean(resultImageUrl) &&
+    [
+      RESULT_STATUS.IMAGE_READY,
+      RESULT_STATUS.SUCCESS,
+      RESULT_STATUS.ERROR,
+    ].includes(resultStatus)
+  );
+}
+
 function renderResult({ resultStatus, resultImageUrl }) {
-  switch (resultStatus) {
-    case RESULT_STATUS.LOADING:
-      return `<p class="result-placeholder" role="status">Loading the result…</p>`;
-    case RESULT_STATUS.SUCCESS:
-      return `
+  if (isResultImageShown({ resultStatus, resultImageUrl })) {
+    return `
         <button type="button" class="zoom-trigger" data-action="zoom-image" aria-label="Enlarge the processed result" title="Click to enlarge">
           <img class="result-image" data-role="result-image" src="${resultImageUrl}" alt="Processed result" />
         </button>`;
+  }
+  switch (resultStatus) {
+    case RESULT_STATUS.IMAGE_LOADING:
+    case RESULT_STATUS.LOADING:
+      return `<p class="result-placeholder" role="status">Loading the result…</p>`;
     default:
       return `<p class="result-placeholder">The processed result will appear here.</p>`;
   }

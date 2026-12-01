@@ -61,6 +61,7 @@ from handler import (
     lambda_handler,
     notify_guide_creation,
     notify_result_failure,
+    notify_result_image_ready,
     parse_job_id,
     update_job_status,
     upload_painted_images,
@@ -147,6 +148,21 @@ def _put_job(
     if instruction is not None:
         item["instruction"] = {"S": instruction}
     dynamodb_client.put_item(TableName=TABLE_NAME, Item=item)
+
+
+def _create_result_queue(env_vars: dict) -> str:
+    """Create a real result queue under moto and point `RESULT_QUEUE_URL` at it."""
+    queue_url = boto3.client("sqs").create_queue(QueueName="result-queue")["QueueUrl"]
+    env_vars["RESULT_QUEUE_URL"] = queue_url
+    return queue_url
+
+
+def _queue_bodies(queue_url: str) -> list[dict]:
+    """Return the decoded bodies of every message currently on the queue."""
+    messages = boto3.client("sqs").receive_message(
+        QueueUrl=queue_url, MaxNumberOfMessages=10
+    ).get("Messages", [])
+    return [json.loads(message["Body"]) for message in messages]
 
 
 def _upload_reference_images(s3_client: Any, body: bytes = FAKE_IMAGE) -> None:
@@ -1124,6 +1140,27 @@ class TestNotifyResultFailure:
                 notify_result_failure(JOB_ID, "reason")
 
 
+class TestNotifyResultImageReady:
+    """Tests for `notify_result_image_ready`."""
+
+    @mock_aws
+    def test_sends_painted_message_to_result_queue(self) -> None:
+        """Should send only jobId and status PAINTED as the message body."""
+        sqs = boto3.client("sqs")
+        queue_url = sqs.create_queue(QueueName="test-result-queue")["QueueUrl"]
+
+        with patch.dict(os.environ, {"RESULT_QUEUE_URL": queue_url}):
+            notify_result_image_ready(JOB_ID)
+
+        assert _queue_bodies(queue_url) == [{"jobId": JOB_ID, "status": "PAINTED"}]
+
+    def test_missing_queue_url_env_var_raises_key_error(self) -> None:
+        """Missing RESULT_QUEUE_URL should raise KeyError."""
+        with patch.dict(os.environ, {}, clear=True):
+            with pytest.raises(KeyError):
+                notify_result_image_ready(JOB_ID)
+
+
 @pytest.fixture
 def env_vars() -> dict:
     """Fixture providing all required environment variables for the handler."""
@@ -1162,6 +1199,7 @@ class TestLambdaHandler:
         sqs = boto3.client("sqs")
         queue_url = sqs.create_queue(QueueName="guide-queue")["QueueUrl"]
         env_vars["GUIDE_CREATION_QUEUE_URL"] = queue_url
+        result_url = _create_result_queue(env_vars)
 
         mock_response = _make_openai_response(REQUESTED_OUTPUT_COUNT)
 
@@ -1177,9 +1215,8 @@ class TestLambdaHandler:
         item = dynamodb.get_item(TableName=TABLE_NAME, Key={"jobId": {"S": JOB_ID}})["Item"]
         assert item["jobStatus"]["S"] == JobStatus.PAINTED
 
-        messages = sqs.receive_message(QueueUrl=queue_url)["Messages"]
-        assert len(messages) == 1
-        assert json.loads(messages[0]["Body"])["jobId"] == JOB_ID
+        assert _queue_bodies(queue_url) == [{"jobId": JOB_ID}]
+        assert _queue_bodies(result_url) == [{"jobId": JOB_ID, "status": "PAINTED"}]
 
     @mock_aws
     def test_instruction_is_prepended_to_prompt_sent_to_openai(self, env_vars: dict) -> None:
@@ -1198,6 +1235,7 @@ class TestLambdaHandler:
         _put_job(dynamodb, JobStatus.IN_PROGRESS, instruction="Paint the cloak red")
         sqs = boto3.client("sqs")
         env_vars["GUIDE_CREATION_QUEUE_URL"] = sqs.create_queue(QueueName="guide-queue")["QueueUrl"]
+        _create_result_queue(env_vars)
 
         with patch.dict(os.environ, env_vars):
             with patch("handler._get_openai_api_key", return_value="test-api-key"):
@@ -1478,12 +1516,13 @@ class TestLambdaHandler:
 
         item = dynamodb.get_item(TableName=TABLE_NAME, Key={"jobId": {"S": JOB_ID}})["Item"]
         assert item["jobStatus"]["S"] == JobStatus.FAILED
-        messages = sqs.receive_message(QueueUrl=result_url)["Messages"]
-        assert json.loads(messages[0]["Body"]) == {
-            "jobId": JOB_ID,
-            "status": "FAILED",
-            "message": "Painting failed: ClientError",
-        }
+        assert _queue_bodies(result_url) == [
+            {
+                "jobId": JOB_ID,
+                "status": "FAILED",
+                "message": "Painting failed: ClientError",
+            }
+        ]
 
     @mock_aws
     def test_permanent_notify_failure_on_redelivery_marks_painted_job_failed(
@@ -1510,7 +1549,158 @@ class TestLambdaHandler:
         mock_gen.assert_not_called()
         item = dynamodb.get_item(TableName=TABLE_NAME, Key={"jobId": {"S": JOB_ID}})["Item"]
         assert item["jobStatus"]["S"] == JobStatus.FAILED
-        assert len(sqs.receive_message(QueueUrl=result_url)["Messages"]) == 1
+        assert [body["status"] for body in _queue_bodies(result_url)] == ["FAILED"]
+
+    @mock_aws
+    def test_normal_path_sends_guide_message_before_image_ready(self, env_vars: dict) -> None:
+        """Image-ready is sent only after the guide-creation send has been made."""
+        dynamodb = boto3.client("dynamodb")
+        boto3.client("s3").create_bucket(Bucket=PAINT_BUCKET)
+        _create_dynamo_table(dynamodb)
+        _put_job(dynamodb, JobStatus.IN_PROGRESS)
+        _create_result_queue(env_vars)
+        calls: list[str] = []
+
+        with patch.dict(os.environ, env_vars):
+            with patch("handler.download_reference_image", return_value=FAKE_IMAGE):
+                with patch("handler.fetch_prompt_from_s3", return_value=FAKE_PROMPT):
+                    with patch("handler.generate_painted_images", return_value=[FAKE_IMAGE]):
+                        with patch("handler.upload_painted_images"):
+                            with patch(
+                                "handler.notify_guide_creation",
+                                side_effect=lambda job_id: calls.append("guide"),
+                            ):
+                                with patch(
+                                    "handler.notify_result_image_ready",
+                                    side_effect=lambda job_id: calls.append("image_ready"),
+                                ):
+                                    lambda_handler(_make_sqs_event(JOB_ID), None)
+
+        assert calls == ["guide", "image_ready"]
+
+    @mock_aws
+    def test_failed_image_ready_send_is_logged_and_swallowed(
+        self, env_vars: dict, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A failed image-ready send is logged at notify_image_ready_error and the job stays PAINTED."""
+        dynamodb = boto3.client("dynamodb")
+        boto3.client("s3").create_bucket(Bucket=PAINT_BUCKET)
+        _create_dynamo_table(dynamodb)
+        _put_job(dynamodb, JobStatus.IN_PROGRESS)
+        guide_url = boto3.client("sqs").create_queue(QueueName="guide")["QueueUrl"]
+        env_vars["GUIDE_CREATION_QUEUE_URL"] = guide_url
+        throttled = ClientError(
+            {"Error": {"Code": "Throttling", "Message": "Slow down"}}, "SendMessage"
+        )
+
+        with patch.dict(os.environ, env_vars):
+            with patch("handler.download_reference_image", return_value=FAKE_IMAGE):
+                with patch("handler.fetch_prompt_from_s3", return_value=FAKE_PROMPT):
+                    with patch("handler.generate_painted_images", return_value=[FAKE_IMAGE]):
+                        with patch("handler.upload_painted_images"):
+                            with patch("handler.notify_result_image_ready", side_effect=throttled):
+                                lambda_handler(_make_sqs_event(JOB_ID), None)
+
+        item = dynamodb.get_item(TableName=TABLE_NAME, Key={"jobId": {"S": JOB_ID}})["Item"]
+        assert item["jobStatus"]["S"] == JobStatus.PAINTED
+        assert _queue_bodies(guide_url) == [{"jobId": JOB_ID}]
+        [record] = self._error_records(caplog)
+        assert record.getMessage().startswith("Failed to send image-ready notification")
+        assert record.stage == "notify_image_ready_error"
+        assert record.jobId == JOB_ID
+        assert record.exc_info is not None
+
+    @mock_aws
+    def test_connection_error_on_image_ready_send_is_swallowed(
+        self, env_vars: dict, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """A connection-level error on the image-ready send is logged and not raised."""
+        dynamodb = boto3.client("dynamodb")
+        boto3.client("s3").create_bucket(Bucket=PAINT_BUCKET)
+        _create_dynamo_table(dynamodb)
+        _put_job(dynamodb, JobStatus.IN_PROGRESS)
+        env_vars["GUIDE_CREATION_QUEUE_URL"] = boto3.client("sqs").create_queue(
+            QueueName="guide"
+        )["QueueUrl"]
+        error = EndpointConnectionError(endpoint_url="https://sqs.example.invalid")
+
+        with patch.dict(os.environ, env_vars):
+            with patch("handler.download_reference_image", return_value=FAKE_IMAGE):
+                with patch("handler.fetch_prompt_from_s3", return_value=FAKE_PROMPT):
+                    with patch("handler.generate_painted_images", return_value=[FAKE_IMAGE]):
+                        with patch("handler.upload_painted_images"):
+                            with patch("handler.notify_result_image_ready", side_effect=error):
+                                lambda_handler(_make_sqs_event(JOB_ID), None)
+
+        stages = [getattr(r, "stage", None) for r in caplog.records]
+        assert "notify_image_ready_error" in stages
+
+    @mock_aws
+    def test_missing_result_queue_env_var_on_image_ready_is_swallowed(
+        self, env_vars: dict, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """An unset RESULT_QUEUE_URL does not raise out of the handler; it is logged and the job stays PAINTED."""
+        dynamodb = boto3.client("dynamodb")
+        boto3.client("s3").create_bucket(Bucket=PAINT_BUCKET)
+        _create_dynamo_table(dynamodb)
+        _put_job(dynamodb, JobStatus.IN_PROGRESS)
+        guide_url = boto3.client("sqs").create_queue(QueueName="guide")["QueueUrl"]
+        env_vars["GUIDE_CREATION_QUEUE_URL"] = guide_url
+        env_without_queue = {k: v for k, v in env_vars.items() if k != "RESULT_QUEUE_URL"}
+
+        with patch.dict(os.environ, env_without_queue):
+            with patch("handler.download_reference_image", return_value=FAKE_IMAGE):
+                with patch("handler.fetch_prompt_from_s3", return_value=FAKE_PROMPT):
+                    with patch("handler.generate_painted_images", return_value=[FAKE_IMAGE]):
+                        with patch("handler.upload_painted_images"):
+                            lambda_handler(_make_sqs_event(JOB_ID), None)
+
+        item = dynamodb.get_item(TableName=TABLE_NAME, Key={"jobId": {"S": JOB_ID}})["Item"]
+        assert item["jobStatus"]["S"] == JobStatus.PAINTED
+        assert _queue_bodies(guide_url) == [{"jobId": JOB_ID}]
+        [record] = self._error_records(caplog)
+        assert record.stage == "notify_image_ready_error"
+        assert record.jobId == JOB_ID
+
+    @mock_aws
+    def test_paint_failure_does_not_send_image_ready(self, env_vars: dict) -> None:
+        """When painting fails only the FAILED message reaches the result queue."""
+        dynamodb = boto3.client("dynamodb")
+        boto3.client("s3").create_bucket(Bucket=PAINT_BUCKET)
+        _create_dynamo_table(dynamodb)
+        _put_job(dynamodb, JobStatus.IN_PROGRESS)
+        result_url = _create_result_queue(env_vars)
+
+        with patch.dict(os.environ, env_vars):
+            with patch("handler.download_reference_image", side_effect=ValueError("boom")):
+                lambda_handler(_make_sqs_event(JOB_ID), None)
+
+        assert _queue_bodies(result_url) == [
+            {"jobId": JOB_ID, "status": "FAILED", "message": "Painting failed: ValueError"}
+        ]
+
+    @mock_aws
+    def test_transient_guide_failure_sends_no_image_ready(self, env_vars: dict) -> None:
+        """A transient guide-send error re-raises before image-ready is attempted."""
+        dynamodb = boto3.client("dynamodb")
+        boto3.client("s3").create_bucket(Bucket=PAINT_BUCKET)
+        _create_dynamo_table(dynamodb)
+        _put_job(dynamodb, JobStatus.IN_PROGRESS)
+        result_url = _create_result_queue(env_vars)
+        throttled = ClientError(
+            {"Error": {"Code": "Throttling", "Message": "Slow down"}}, "SendMessage"
+        )
+
+        with patch.dict(os.environ, env_vars):
+            with patch("handler.download_reference_image", return_value=FAKE_IMAGE):
+                with patch("handler.fetch_prompt_from_s3", return_value=FAKE_PROMPT):
+                    with patch("handler.generate_painted_images", return_value=[FAKE_IMAGE]):
+                        with patch("handler.upload_painted_images"):
+                            with patch("handler.notify_guide_creation", side_effect=throttled):
+                                with pytest.raises(ClientError):
+                                    lambda_handler(_make_sqs_event(JOB_ID), None)
+
+        assert _queue_bodies(result_url) == []
 
     @mock_aws
     def test_failed_status_update_failure_is_logged(
@@ -1623,6 +1813,7 @@ class TestLambdaRedelivery:
         _put_job(dynamodb, JobStatus.PAINTED)
         sqs = boto3.client("sqs")
         env_vars["GUIDE_CREATION_QUEUE_URL"] = sqs.create_queue(QueueName="guide")["QueueUrl"]
+        result_url = _create_result_queue(env_vars)
 
         with patch.dict(os.environ, env_vars):
             with patch("handler.generate_painted_images") as mock_gen:
@@ -1630,7 +1821,51 @@ class TestLambdaRedelivery:
 
         mock_gen.assert_not_called()
         assert self._queue_bodies(env_vars["GUIDE_CREATION_QUEUE_URL"]) == [{"jobId": JOB_ID}]
+        assert self._queue_bodies(result_url) == [{"jobId": JOB_ID, "status": "PAINTED"}]
         assert self._job_status(dynamodb) == JobStatus.PAINTED
+
+    @mock_aws
+    def test_painted_job_redelivery_swallows_failed_image_ready_send(
+        self, env_vars: dict, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """On redelivery a failed image-ready send is logged and swallowed; the guide message is still sent."""
+        dynamodb = boto3.client("dynamodb")
+        _create_dynamo_table(dynamodb)
+        _put_job(dynamodb, JobStatus.PAINTED)
+        guide_url = boto3.client("sqs").create_queue(QueueName="guide")["QueueUrl"]
+        env_vars["GUIDE_CREATION_QUEUE_URL"] = guide_url
+        throttled = ClientError(
+            {"Error": {"Code": "Throttling", "Message": "Slow down"}}, "SendMessage"
+        )
+
+        with patch.dict(os.environ, env_vars):
+            with patch("handler.notify_result_image_ready", side_effect=throttled):
+                lambda_handler(_make_sqs_event(JOB_ID), None)
+
+        assert self._queue_bodies(guide_url) == [{"jobId": JOB_ID}]
+        assert self._job_status(dynamodb) == JobStatus.PAINTED
+        stages = [getattr(r, "stage", None) for r in caplog.records]
+        assert "notify_image_ready_error" in stages
+
+    @mock_aws
+    def test_painted_job_redelivery_with_transient_guide_failure_sends_no_image_ready(
+        self, env_vars: dict
+    ) -> None:
+        """A transient guide-send error on redelivery re-raises and leaves the result queue empty."""
+        dynamodb = boto3.client("dynamodb")
+        _create_dynamo_table(dynamodb)
+        _put_job(dynamodb, JobStatus.PAINTED)
+        result_url = _create_result_queue(env_vars)
+        throttled = ClientError(
+            {"Error": {"Code": "Throttling", "Message": "Slow down"}}, "SendMessage"
+        )
+
+        with patch.dict(os.environ, env_vars):
+            with patch("handler.notify_guide_creation", side_effect=throttled):
+                with pytest.raises(ClientError):
+                    lambda_handler(_make_sqs_event(JOB_ID), None)
+
+        assert self._queue_bodies(result_url) == []
 
     @mock_aws
     def test_stored_painted_image_skips_openai_and_marks_painted(self, env_vars: dict) -> None:
@@ -1643,6 +1878,7 @@ class TestLambdaRedelivery:
         _put_job(dynamodb, JobStatus.IN_PROGRESS)
         sqs = boto3.client("sqs")
         env_vars["GUIDE_CREATION_QUEUE_URL"] = sqs.create_queue(QueueName="guide")["QueueUrl"]
+        result_url = _create_result_queue(env_vars)
 
         with patch.dict(os.environ, env_vars):
             with patch("handler.download_reference_image") as mock_dl:
@@ -1653,6 +1889,7 @@ class TestLambdaRedelivery:
         mock_gen.assert_not_called()
         assert self._job_status(dynamodb) == JobStatus.PAINTED
         assert self._queue_bodies(env_vars["GUIDE_CREATION_QUEUE_URL"]) == [{"jobId": JOB_ID}]
+        assert self._queue_bodies(result_url) == [{"jobId": JOB_ID, "status": "PAINTED"}]
 
     @mock_aws
     def test_transient_painted_write_failure_retries_without_second_openai_call(
@@ -1666,6 +1903,7 @@ class TestLambdaRedelivery:
         _put_job(dynamodb, JobStatus.IN_PROGRESS)
         sqs = boto3.client("sqs")
         env_vars["GUIDE_CREATION_QUEUE_URL"] = sqs.create_queue(QueueName="guide")["QueueUrl"]
+        result_url = _create_result_queue(env_vars)
         painted_writes: list[JobStatus] = []
 
         def flaky_update(
@@ -1701,6 +1939,7 @@ class TestLambdaRedelivery:
         assert mock_gen.call_count == 1
         assert self._job_status(dynamodb) == JobStatus.PAINTED
         assert self._queue_bodies(env_vars["GUIDE_CREATION_QUEUE_URL"]) == [{"jobId": JOB_ID}]
+        assert self._queue_bodies(result_url) == [{"jobId": JOB_ID, "status": "PAINTED"}]
 
     @pytest.mark.parametrize(
         "error",

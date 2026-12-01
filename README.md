@@ -19,19 +19,21 @@ Frontend (S3 static hosting, Cognito login)
                                          │
                                          ▼
                                        paint              OpenAI paints the reference image → PAINTED
-                                         │  SQS
+                                         │  SQS (+ "image ready" message straight to result)
                                          ▼
                                        bedrock            Bedrock extracts the colour list → COMPLETED
                                          │  SQS
                                          ▼
-                                       result             matches Vallejo paints, presigned URLs,
-                                                          pushes result to the client's WebSocket
+                                       result             PAINTED: pushes the painted image (first push)
+                                                          COMPLETED: matches Vallejo paints, presigned URLs,
+                                                          pushes the colour list (second push)
   WebSocket $disconnect         → close_connection        removes connection metadata
 ```
 
 Job state lives in DynamoDB (`UPLOADED` → `IN_PROGRESS` → `PAINTED` → `COMPLETED`, or
-`FAILED`). Stages are connected by SQS queues. Diagrams are in `docs/`
-(`Architecture design.drawio`).
+`FAILED`). Stages are connected by SQS queues. The browser gets two pushes: the painted
+image as soon as paint finishes, then the colour list when it is ready. Diagrams are in
+`docs/` (`Architecture design.drawio`).
 
 ## Repository layout
 

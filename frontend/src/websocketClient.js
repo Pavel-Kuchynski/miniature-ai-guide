@@ -2,8 +2,9 @@
 // lifecycle: opening connection with jobId, the Cognito ID token and access token as
 // query parameters, verifying connection is established, and keeping it open.
 //
-// Also validates the result message pushed by the backend (`parseResultMessage`)
-// and closes the connection once the result has been handled.
+// Also validates the result messages pushed by the backend (`parseResultMessage`):
+// the early `PAINTED` "image is ready" message, the final `COMPLETED` result and
+// failures. Closes the connection once the final result has been handled.
 
 import { getSessionTokens } from "./auth.js";
 
@@ -151,12 +152,14 @@ export async function openGenerationWebSocket(
 
 const RESULT_STATUS_COMPLETED = "COMPLETED";
 const RESULT_STATUS_FAILED = "FAILED";
+const RESULT_STATUS_PAINTED = "PAINTED";
 
 /**
  * Parse and validate a result message pushed by the backend over the WebSocket.
  * Expected shape: `{ jobId, status, resultUrl?, imageUrl?, message? }`; `resultUrl` and
- * `imageUrl` are required (non-empty strings) when `status` is `COMPLETED`. `message` is the
- * optional failure reason sent for other statuses.
+ * `imageUrl` are required (non-empty strings) when `status` is `COMPLETED`. `PAINTED` is the
+ * early "image is ready" message and requires only `imageUrl`. `message` is the optional
+ * failure reason sent for other statuses.
  *
  * @param {unknown} data The `MessageEvent.data` payload.
  * @returns {{ jobId: string, status: string, resultUrl?: string, imageUrl?: string,
@@ -188,6 +191,9 @@ export function parseResultMessage(data) {
       return null;
     return { jobId, status, resultUrl, imageUrl };
   }
+  if (status === RESULT_STATUS_PAINTED) {
+    return isNonEmptyString(imageUrl) ? { jobId, status, imageUrl } : null;
+  }
   return isNonEmptyString(failureMessage)
     ? { jobId, status, message: failureMessage }
     : { jobId, status };
@@ -208,4 +214,4 @@ export function closeGenerationWebSocket(ws) {
   }
 }
 
-export { RESULT_STATUS_COMPLETED, RESULT_STATUS_FAILED };
+export { RESULT_STATUS_COMPLETED, RESULT_STATUS_FAILED, RESULT_STATUS_PAINTED };

@@ -1,10 +1,11 @@
 """AWS Lambda handler for the result Lambda.
 
-Triggered by SQS when the bedrock Lambda finishes a job (or the paint Lambda reports a
-failure). Looks up the job's WebSocket connectionId in DynamoDB and, for completed jobs,
-enriches the bedrock result JSON with the nearest Vallejo paints and presigns download
-URLs for the result files. Pushes the outcome to the client through the API Gateway
-WebSocket management API.
+Triggered by SQS when the paint Lambda has painted the image (`PAINTED`), when the bedrock
+Lambda finishes a job (`COMPLETED`), or when either reports a failure. Looks up the job's
+WebSocket connectionId in DynamoDB. For painted jobs it presigns the image URL only; for
+completed jobs it enriches the bedrock result JSON with the nearest Vallejo paints and
+presigns download URLs for the result files. Pushes the outcome to the client through the
+API Gateway WebSocket management API.
 """
 import csv
 import functools
@@ -48,7 +49,8 @@ def parse_message(event: Dict[str, Any]) -> Optional[ResultMessage]:
     """Parse and validate the first SQS record of a result-queue event.
 
     Never raises: every malformed shape returns `None`. A `status` that is not a `JobStatus`
-    value is rejected here, so an unknown status never reaches the WebSocket push.
+    value (`PAINTED`, `COMPLETED` or `FAILED`) is rejected here, so an unknown status never
+    reaches the WebSocket push.
 
     Args:
         event: Lambda event dict from an SQS trigger.
@@ -264,6 +266,23 @@ def store_vallejo_result(job_id: str) -> None:
     )
 
 
+def _presign_job_file(job_id: str, file_name: str) -> str:
+    """Return a presigned GET URL for one file under the job's `painted_images/` prefix.
+
+    Presigning does not check that the object exists.
+
+    Raises:
+        botocore.exceptions.ClientError: Propagated on presigned URL generation failure.
+        KeyError: If `PAINT_BUCKET_NAME` environment variable is not set.
+    """
+    bucket_name = os.environ["PAINT_BUCKET_NAME"]
+    return _get_client("s3").generate_presigned_url(
+        "get_object",
+        Params={"Bucket": bucket_name, "Key": f"painted_images/{job_id}/{file_name}"},
+        ExpiresIn=PRESIGNED_URL_TTL_SECONDS,
+    )
+
+
 def generate_result_urls(job_id: str) -> Dict[str, str]:
     """Generate presigned GET URLs for the result files of a job.
 
@@ -279,22 +298,29 @@ def generate_result_urls(job_id: str) -> Dict[str, str]:
         botocore.exceptions.ClientError: Propagated on presigned URL generation failure.
         KeyError: If `PAINT_BUCKET_NAME` environment variable is not set.
     """
-    bucket_name = os.environ["PAINT_BUCKET_NAME"]
-    s3_client = _get_client("s3")
-    prefix = f"painted_images/{job_id}"
-
-    def _presign(file_name: str) -> str:
-        """Return a presigned GET URL for one file under the job's prefix."""
-        return s3_client.generate_presigned_url(
-            "get_object",
-            Params={"Bucket": bucket_name, "Key": f"{prefix}/{file_name}"},
-            ExpiresIn=PRESIGNED_URL_TTL_SECONDS,
-        )
-
     return {
-        "resultUrl": _presign(VALLEJO_RESULT_JSON_NAME),
-        "imageUrl": _presign(RESULT_IMAGE_NAME),
+        "resultUrl": _presign_job_file(job_id, VALLEJO_RESULT_JSON_NAME),
+        "imageUrl": _presign_job_file(job_id, RESULT_IMAGE_NAME),
     }
+
+
+def generate_image_url(job_id: str) -> str:
+    """Generate a presigned GET URL for the painted image of a job only.
+
+    Used for the `PAINTED` message, when `result_vallejo.json` does not exist yet. The image
+    is expected at `painted_images/<job_id>/image_0.png` in `PAINT_BUCKET_NAME`.
+
+    Args:
+        job_id: The job id used as the S3 key prefix.
+
+    Returns:
+        The presigned URL for `image_0.png`, valid for `PRESIGNED_URL_TTL_SECONDS`.
+
+    Raises:
+        botocore.exceptions.ClientError: Propagated on presigned URL generation failure.
+        KeyError: If `PAINT_BUCKET_NAME` environment variable is not set.
+    """
+    return _presign_job_file(job_id, RESULT_IMAGE_NAME)
 
 
 def get_connection_id(job_id: str) -> Optional[str]:
@@ -408,11 +434,13 @@ def _report_failure(
 def lambda_handler(event: Dict[str, Any], context: Any) -> None:
     """Deliver a finished job's result to the client over WebSocket.
 
-    Triggered by SQS. For `COMPLETED` jobs the result JSON is first enriched with the
-    nearest Vallejo paints (`result_vallejo.json`), then the message contains presigned
-    URLs for it and for `image_0.png`. For any other status only `jobId`, `status` and the
-    optional failure `message` from the queue are sent. If the job has no live connection,
-    the result is dropped with a warning and the message is acknowledged.
+    Triggered by SQS. For `PAINTED` jobs (the painted image is ready, the colours are not)
+    the message contains only a presigned URL for `image_0.png`; no result file is read or
+    written. For `COMPLETED` jobs the result JSON is first enriched with the nearest Vallejo
+    paints (`result_vallejo.json`), then the message contains presigned URLs for it and for
+    `image_0.png`. For any other status (`FAILED`) only `jobId`, `status` and the optional
+    failure `message` from the queue are sent. If the job has no live connection, the
+    message is dropped with a warning and acknowledged.
 
     Raises `ValueError` for an unparseable message (including an unknown `status`) or an
     unknown job, and re-raises AWS errors, so SQS retries or routes the message to the
@@ -423,7 +451,7 @@ def lambda_handler(event: Dict[str, Any], context: Any) -> None:
 
     Args:
         event: SQS Lambda event with `Records[0].body` containing
-            `{"jobId": "<uuid>", "status": "COMPLETED"}`.
+            `{"jobId": "<uuid>", "status": "PAINTED" | "COMPLETED" | "FAILED"}`.
         context: Lambda context object (unused).
 
     Raises:
@@ -461,7 +489,13 @@ def lambda_handler(event: Dict[str, Any], context: Any) -> None:
         return
 
     message: Dict[str, Any] = {"jobId": job_id, "status": parsed.status}
-    if parsed.status == JobStatus.COMPLETED:
+    if parsed.status == JobStatus.PAINTED:
+        try:
+            message["imageUrl"] = generate_image_url(job_id)
+        except ClientError:
+            log.exception("Failed to presign image URL", extra={"stage": "presign"})
+            raise
+    elif parsed.status == JobStatus.COMPLETED:
         try:
             store_vallejo_result(job_id)
         except ValueError as exc:
