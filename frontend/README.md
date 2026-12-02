@@ -203,7 +203,7 @@ Nothing in `src/` may log a credential. Concretely:
    is hidden once instruction generation has been triggered successfully; on failure (from any
    step) it shows an error message and stays visible so the user can retry. If only the
    instruction request fails, the WebSocket opened for that run is closed, and Retry opens
-   a new one.
+   a new one. "Start Over" and removing the image also close the WebSocket.
 
 ### Message section
 

@@ -328,6 +328,7 @@ export function mountUploadView(container) {
       const files = state.files.slice();
       URL.revokeObjectURL(files[index].previewUrl);
       files.splice(index, 1);
+      closeGenerationWebSocket(state.websocket);
       sessionId += 1;
       clearMessage();
       setState({
@@ -338,6 +339,7 @@ export function mountUploadView(container) {
         folder: null,
         instructionStatus: INSTRUCTION_STATUS.IDLE,
         isWishesLocked: false,
+        websocket: null,
         ...clearResult(),
       });
       return;
