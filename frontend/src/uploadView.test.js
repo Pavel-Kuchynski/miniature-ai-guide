@@ -1368,6 +1368,76 @@ describe("Result rendering from WebSocket message", () => {
       expect(closeGenerationWebSocket).toHaveBeenCalledWith(websocket);
     });
 
+    describe("when the image is removed", () => {
+      const closedWith = (websocket) =>
+        closeGenerationWebSocket.mock.calls.filter(
+          ([closed]) => closed === websocket,
+        );
+
+      it("closes the stored WebSocket once", async () => {
+        const { container, websocket } = await start();
+
+        container.querySelector("[data-action='remove-image']").click();
+
+        expect(closeGenerationWebSocket).toHaveBeenCalledWith(websocket);
+        expect(closedWith(websocket)).toHaveLength(1);
+      });
+
+      it("closes the WebSocket after PAINTED and drops the result image", async () => {
+        fetchResultImage.mockResolvedValue(new Blob(["png"]));
+        const { container, websocket, send } = await start();
+        await send(PAINTED);
+        expect(resultImage(container)).not.toBeNull();
+
+        container.querySelector("[data-action='remove-image']").click();
+
+        expect(closedWith(websocket)).toHaveLength(1);
+        expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:result");
+        expect(resultImage(container)).toBeNull();
+      });
+
+      it("does not close the same WebSocket again on a later 'Start Over'", async () => {
+        const { container, websocket } = await start();
+        container.querySelector("[data-action='remove-image']").click();
+        expect(closedWith(websocket)).toHaveLength(1);
+
+        await uploadFiles(container, { jobId: "uuid-2" });
+        container.querySelector("[data-action='reset']").click();
+
+        expect(closedWith(websocket)).toHaveLength(1);
+      });
+
+      it("does not throw and closes no WebSocket when none was opened", async () => {
+        const container = document.createElement("div");
+        mountUploadView(container);
+        await uploadFiles(container, { jobId: "uuid-1" });
+
+        expect(() =>
+          container.querySelector("[data-action='remove-image']").click(),
+        ).not.toThrow();
+
+        expect(
+          container.querySelector("[data-role='file-input']"),
+        ).not.toBeNull();
+        const realSockets = closeGenerationWebSocket.mock.calls.filter(
+          ([closed]) => closed != null,
+        );
+        expect(realSockets).toHaveLength(0);
+      });
+
+      it("ignores a COMPLETED message that arrives afterwards", async () => {
+        const { container, send } = await start();
+        container.querySelector("[data-action='remove-image']").click();
+
+        await send(COMPLETED);
+
+        expect(fetchResultImage).not.toHaveBeenCalled();
+        expect(fetchResultColors).not.toHaveBeenCalled();
+        expect(resultImage(container)).toBeNull();
+        expect(container.querySelector(".message")).toBeNull();
+      });
+    });
+
     it("ignores PAINTED after COMPLETED without a second download or leaked URL", async () => {
       fetchResultImage.mockResolvedValue(new Blob(["png"]));
       fetchResultColors.mockResolvedValue([
