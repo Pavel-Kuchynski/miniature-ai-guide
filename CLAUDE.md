@@ -41,7 +41,8 @@ Frontend (S3 static hosting, Cognito login)
 | `backend/bedrock/`          | SQS-triggered Lambda: sends the painted image to Amazon Bedrock for the colour list, stores `result.json`, notifies the result queue and sets status "COMPLETED".|
 | `backend/result/`           | SQS-triggered Lambda: on "PAINTED" presigns only the painted image and pushes it to the client's WebSocket; on "COMPLETED" enriches the colour list with the nearest Vallejo paints (`result_vallejo.json`), creates presigned URLs and pushes the result; on "FAILED" forwards the failure.|
 | `frontend/`                 | S3-hosted static web app (vanilla JavaScript + Vite) for user interaction: Cognito sign-in, upload one image, start generation, and view the painted image and Vallejo colour list. Includes auth, API client, S3 upload, WebSocket updates, and validation modules.|
-| `.github/workflows/`        | `run_unit_tests.yml` (PR test matrix over `backend/*/tests` plus frontend tests), one `deploy_*.yml` per Lambda, and `deploy-frontend.yml`.|
+| `infra/`                    | Python AWS CDK app (`dev` stage, empty `FoundationStack` for now) with its own `requirements*.txt`, `tests/` and `README.md`. The AWS account side (bootstrap, deploy and diff roles) is set up by hand; see `infra/README.md`.|
+| `.github/workflows/`        | `run_unit_tests.yml` (PR test matrix over `backend/*/tests` plus frontend tests), one `deploy_*.yml` per Lambda, `deploy-frontend.yml`, and `infra_ci.yml` (PR gate for `infra/`: tests, `cdk synth`, `cdk diff`).|
 | `docs/`                     | Architecture diagram (`Architecture design.drawio`), IAM roles/permissions, S3 CORS setup, and the OpenAI/Bedrock prompt files.|
 
 ## Repository layout
@@ -104,6 +105,22 @@ npm run lint
 # Format code
 npm run format
 ```
+
+### Infrastructure (CDK)
+
+Run from the repository root with a Python 3.12 virtual environment and Node 20 (see `infra/README.md`):
+```bash
+# Install dependencies
+pip install -r infra/requirements-dev.txt
+
+# Run the tests
+pytest infra/tests
+
+# Synthesise the template (from infra/; needs the CDK CLI pinned in infra_ci.yml and fake values)
+cd infra
+AWS_ACCOUNT_ID=<account-id> AWS_REGION=<region> cdk synth
+```
+Do not run `cdk bootstrap`, `cdk deploy` or `cdk diff` without explicit approval: they touch the shared AWS account.
 
 ### General Notes
 

@@ -61,6 +61,21 @@
   ]
 }
 ```
+
+## CDK Roles.
+
+**Description:** The `infra/` CDK app (see `infra/README.md`) needs two IAM roles besides the bootstrap roles that `cdk bootstrap` creates (default qualifier, `cdk-*` names). Both are created by hand, not by CDK, and both are assumed by GitHub Actions through the OIDC provider that already exists in the account. The step-by-step instructions are in issue #109. They are separate from `<github-deploy-role>`, which is not changed.
+
+**RoleName:** `<github-cdk-deploy-role>`\
+**Purpose:** Will be assumed by a future CDK deploy workflow. Nothing uses it yet.\
+**Trust:** OIDC, limited to the `main` branch of this repository. The `production` environment is not part of the trust for now.\
+**Permissions:** `sts:AssumeRole` on the `cdk-*` bootstrap roles only (`<cdk-bootstrap-roles-arn>`). The bootstrap roles hold the real deployment permissions.
+
+**RoleName:** `<github-cdk-diff-role>`\
+**Purpose:** Assumed by the `diff` job of `infra_ci.yml` to run `cdk diff` on pull requests. Its ARN is stored in the repository variable `CDK_DIFF_ROLE_ARN`. Fork pull requests get no OIDC token and do not use it.\
+**Trust:** OIDC, limited to pull requests of this repository.\
+**Permissions:** `sts:AssumeRole` on the bootstrap lookup role only (`<cdk-lookup-role-arn>`). It cannot assume the deploy role of the bootstrap or write anything. A pull request run cannot satisfy the `main`-only trust of `<github-cdk-deploy-role>`, so the diff needs this separate role.
+
 ---
 ## S3 Bucket for Frontend Hosting
 **Description:** The S3 bucket `<s3-frontend-hosting>` is used to host the frontend assets of the application. It must be configured to allow public read access for the hosted website.\

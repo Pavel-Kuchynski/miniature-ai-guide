@@ -1,0 +1,202 @@
+name: Infra CI
+
+# PR gate for the CDK app in infra/: runs its unit tests, synthesises the
+# CloudFormation template and, when AWS access is configured, prints
+# `cdk diff` in the job log. Runs on pull requests targeting main that touch
+# infra/ or this file, or on demand via workflow_dispatch. Jobs run in order:
+# test-and-synth -> diff.
+#
+#   test-and-synth  No AWS access and no OIDC token. Installs the Python and
+#                   CLI dependencies, runs `pytest infra/tests` and then
+#                   `cdk synth` with a placeholder account (synth needs no
+#                   real account).
+#   diff            Runs `cdk diff` against the real account with a
+#                   read-only role assumed via OIDC. It is green in the
+#                   three skip cases: the event is not a pull request, the
+#                   pull request is from a fork (no OIDC token), or
+#                   CDK_DIFF_ROLE_ARN is unset (account not bootstrapped
+#                   yet). It prints a notice and skips every later step.
+#                   Once the gate is open it fails if AWS_ACCOUNT_ID or
+#                   AWS_REGION is unset, or if `cdk diff` itself fails.
+#
+# --- Required GitHub configuration ------------------------------------------
+#   Repo Variables (Settings > Secrets and variables > Actions > Variables),
+#   used by the diff job only:
+#     - CDK_DIFF_ROLE_ARN   read-only IAM role to assume via OIDC for the
+#                           diff; leave unset to skip the diff job's work
+#     - AWS_ACCOUNT_ID      target account, masked in the log before any
+#                           AWS step
+#     - AWS_REGION          target region
+#   The one-time account setup (bootstrap and the roles) is a manual step,
+#   it is not done by this workflow.
+#
+# The diff is not posted as a PR comment or a job summary because the
+# repository is public: the job log is the only place it appears, with the
+# account ID masked.
+
+on:
+  pull_request:
+    branches:
+      - main
+    types:
+      - opened
+      - synchronize
+      - reopened
+    paths:
+      - "infra/**"
+      - ".github/workflows/infra_ci.yml"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: infra-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Keep in step with the aws-cdk-lib pin in infra/requirements.txt: the CLI
+  # must be at least as new as the lib's cloud-assembly version.
+  CDK_CLI_VERSION: "2.1149.0"
+
+jobs:
+  test-and-synth:
+    name: Test and synth
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r infra/requirements.txt -r infra/requirements-dev.txt
+
+      - name: Install CDK CLI
+        run: npm install -g "aws-cdk@${CDK_CLI_VERSION}"
+
+      - name: Run infra unit tests
+        env:
+          # Placeholder values: synth needs no real account.
+          AWS_ACCOUNT_ID: "123456789012"
+          AWS_REGION: eu-west-1
+        run: pytest infra/tests
+
+      - name: Synthesise the CDK app
+        working-directory: infra
+        env:
+          # Placeholder values: synth needs no real account.
+          AWS_ACCOUNT_ID: "123456789012"
+          AWS_REGION: eu-west-1
+        run: cdk synth
+
+  diff:
+    name: CDK diff (read-only)
+    needs: test-and-synth
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write # required to request the OIDC token for AWS auth (diff job only)
+      contents: read
+    steps:
+      # Skipping must be visible and green, so the job itself always runs and
+      # this step decides whether the later steps do.
+      - name: Check whether the diff can run
+        id: gate
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REPO: ${{ github.repository }}
+          DIFF_ROLE_ARN: ${{ vars.CDK_DIFF_ROLE_ARN }}
+        run: |
+          if [ "${EVENT_NAME}" != "pull_request" ]; then
+            echo "::notice::Skipping cdk diff: the event is '${EVENT_NAME}', not a pull request."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          elif [ "${HEAD_REPO}" != "${BASE_REPO}" ]; then
+            echo "::notice::Skipping cdk diff: this pull request comes from a fork, which gets no OIDC token."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          elif [ -z "${DIFF_ROLE_ARN}" ]; then
+            echo "::notice::Skipping cdk diff: the repo variable CDK_DIFF_ROLE_ARN is not set (account not bootstrapped yet)."
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Mask account identifiers
+        if: steps.gate.outputs.enabled == 'true'
+        env:
+          ACCOUNT_ID: ${{ vars.AWS_ACCOUNT_ID }}
+          DIFF_ROLE_ARN: ${{ vars.CDK_DIFF_ROLE_ARN }}
+        run: |
+          # An empty value passed to ::add-mask:: is a problem, so skip it.
+          for value in "${ACCOUNT_ID}" "${DIFF_ROLE_ARN}"; do
+            if [ -n "${value}" ]; then
+              echo "::add-mask::${value}"
+            fi
+          done
+
+      - name: Verify required configuration
+        if: steps.gate.outputs.enabled == 'true'
+        env:
+          ACCOUNT_ID: ${{ vars.AWS_ACCOUNT_ID }}
+          REGION: ${{ vars.AWS_REGION }}
+        run: |
+          if [ -z "${ACCOUNT_ID}" ]; then
+            echo "::error::Repo variable AWS_ACCOUNT_ID is not set."
+            exit 1
+          fi
+          if [ -z "${REGION}" ]; then
+            echo "::error::Repo variable AWS_REGION is not set."
+            exit 1
+          fi
+
+      - name: Checkout repository
+        if: steps.gate.outputs.enabled == 'true'
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        if: steps.gate.outputs.enabled == 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Node.js
+        if: steps.gate.outputs.enabled == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Install Python dependencies
+        if: steps.gate.outputs.enabled == 'true'
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r infra/requirements.txt
+
+      - name: Install CDK CLI
+        if: steps.gate.outputs.enabled == 'true'
+        run: npm install -g "aws-cdk@${CDK_CLI_VERSION}"
+
+      - name: Configure AWS credentials (OIDC)
+        if: steps.gate.outputs.enabled == 'true'
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.CDK_DIFF_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          mask-aws-account-id: true
+
+      - name: Show the CDK diff
+        if: steps.gate.outputs.enabled == 'true'
+        working-directory: infra
+        env:
+          AWS_ACCOUNT_ID: ${{ vars.AWS_ACCOUNT_ID }}
+          AWS_REGION: ${{ vars.AWS_REGION }}
+        run: cdk diff

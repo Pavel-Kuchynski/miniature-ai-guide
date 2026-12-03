@@ -221,3 +221,6 @@ __marimo__/
 /frontend/coverage/
 /scratchpad/
 /.idea/
+
+# AWS CDK synth output
+cdk.out/
