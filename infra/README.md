@@ -35,17 +35,26 @@ Each class lives in its own module.
   `RuntimeError` that names it. There is no fallback.
 - The stack id is `miniature-ai-<stage>-foundation`, so `miniature-ai-dev-foundation` today.
 
-### GitHub repository variables
+### GitHub repository secret and variables
 
-Set under Settings > Secrets and variables > Actions > Variables. The repository is public, so
-account IDs, ARNs and names live only in these variables and never in files. This page lists names
-and purpose only.
+Set under Settings > Secrets and variables > Actions. The repository is public, so account IDs,
+ARNs and names live only there and never in files. This page lists names and purpose only.
+
+| Secret | Status | Purpose |
+|---|---|---|
+| `CDK_DIFF_ROLE_ARN` | used now | ARN of the read-only role the `diff` job assumes through OIDC. The first `diff` step also derives the account ID from it and masks both. While it is unset, and for fork pull requests, the `diff` job skips its work |
+
+It is a secret, not a variable, because GitHub prints a step's `env` and `with` values in the step
+header before an `::add-mask::` command can take effect. A variable value would therefore show in
+plain text in the public job log, while a secret shows as `***`.
+
+`AWS_ACCOUNT_ID` is no longer a repository variable used by the workflow. It stays an environment
+variable of the app (read by `load_stage_config`) and is set for local runs. In the `diff` job it is
+derived from the secret and passed on through `GITHUB_ENV`.
 
 | Variable | Status | Purpose |
 |---|---|---|
-| `AWS_ACCOUNT_ID` | used now | Target AWS account. Read by the `diff` job and masked in the log before any AWS step |
 | `AWS_REGION` | used now | Target region. It already exists and is shared with the deploy workflows |
-| `CDK_DIFF_ROLE_ARN` | used now | ARN of the read-only role the `diff` job assumes through OIDC. While it is unset, the `diff` job skips its work |
 | `COGNITO_USER_POOL_ID` | later stories | Existing Cognito user pool. Not read by the app yet |
 | `COGNITO_CLIENT_ID` | later stories | Existing Cognito app client. Not read by the app yet |
 | `OPENAI_SECRET_NAME` | later stories | Name of the Secrets Manager secret with the OpenAI key. Not read by the app yet |
@@ -103,12 +112,15 @@ when it skips them. The job is green in these three skip cases:
 
 - The event is not a pull request (for example `workflow_dispatch`).
 - The pull request comes from a fork. Fork pull requests get no OIDC token.
-- `CDK_DIFF_ROLE_ARN` is not set, which means the account is not bootstrapped yet.
+- The secret `CDK_DIFF_ROLE_ARN` is not set, which means the account is not bootstrapped yet (it is
+  also empty for fork pull requests, which get no secrets).
 
 This keeps the gate green before the account side exists. Once the gate is open, the job can fail:
-a "Verify required configuration" step fails it with an error if `AWS_ACCOUNT_ID` or `AWS_REGION`
-is unset, and it fails if `cdk diff` itself fails. When the gate opens, the job masks the account
-ID and the role ARN. Then it checks out the code, installs only `infra/requirements.txt` (it runs
+a "Verify required configuration" step fails it with an error if `AWS_REGION` is unset or if the
+account ID cannot be read from the role ARN (a malformed secret), and it fails if `cdk diff` itself
+fails. When the gate opens, the same first step takes the account ID from the role ARN, masks both
+values and exports the account ID to the later steps through `GITHUB_ENV`, before any other step
+runs. Then the job checks out the code, installs only `infra/requirements.txt` (it runs
 no tests), installs the pinned CLI, assumes the role and runs `cdk diff`. Only the `diff` job gets
 `id-token: write`; the token has `contents: read` otherwise.
 
@@ -131,7 +143,8 @@ These steps change the shared AWS account. They are manual and approval-gated, a
 of a pull request or of any workflow. The step-by-step instructions are in issue #109. The roles
 are created by hand, not by CDK, because CDK needs them before it can deploy anything.
 
-1. Set the repository variables `AWS_ACCOUNT_ID` and `CDK_DIFF_ROLE_ARN` (`AWS_REGION` exists).
+1. Set the repository secret `CDK_DIFF_ROLE_ARN` (`AWS_REGION` exists). Optionally delete the
+   repository variables `AWS_ACCOUNT_ID` and `CDK_DIFF_ROLE_ARN`, which the workflow no longer uses.
 2. Bootstrap the target account and region with the defaults (default qualifier, bootstrap bucket,
    ECR repository and `cdk-*` roles), using the developer's own admin identity.
 3. Create the deploy role `<github-cdk-deploy-role>`. Its trust is limited to the `main` branch of

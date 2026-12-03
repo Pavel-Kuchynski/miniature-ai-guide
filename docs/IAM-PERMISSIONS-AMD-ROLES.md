@@ -72,7 +72,7 @@
 **Permissions:** `sts:AssumeRole` on the `cdk-*` bootstrap roles only (`<cdk-bootstrap-roles-arn>`). The bootstrap roles hold the real deployment permissions.
 
 **RoleName:** `<github-cdk-diff-role>`\
-**Purpose:** Assumed by the `diff` job of `infra_ci.yml` to run `cdk diff` on pull requests. Its ARN is stored in the repository variable `CDK_DIFF_ROLE_ARN`. Fork pull requests get no OIDC token and do not use it.\
+**Purpose:** Assumed by the `diff` job of `infra_ci.yml` to run `cdk diff` on pull requests. Its ARN is stored in the repository secret `CDK_DIFF_ROLE_ARN`. Fork pull requests get no OIDC token and do not use it.\
 **Trust:** OIDC, limited to pull requests of this repository.\
 **Permissions:** `sts:AssumeRole` on the bootstrap lookup role only (`<cdk-lookup-role-arn>`). It cannot assume the deploy role of the bootstrap or write anything. A pull request run cannot satisfy the `main`-only trust of `<github-cdk-deploy-role>`, so the diff needs this separate role.
 
