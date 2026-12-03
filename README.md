@@ -100,6 +100,9 @@ GitHub Actions in `.github/workflows/`:
   requests to `main`. New `backend/<module>/` directories with a `tests/` folder are picked up
   automatically.
 - `deploy_*.yml` deploy each Lambda, and `deploy-frontend.yml` publishes the frontend to S3.
+- `infra_ci.yml` checks the CDK app in `infra/` on pull requests that touch it: it runs the tests,
+  runs `cdk synth` and, once the AWS account is set up, prints `cdk diff` in the job log. See
+  `infra/README.md`.
 
 IAM roles and permissions are described in `docs/IAM-PERMISSIONS-AMD-ROLES.md`; S3 CORS for
 the result bucket is in `docs/s3-cors-setup.md`.
