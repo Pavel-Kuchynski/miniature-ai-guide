@@ -13,20 +13,27 @@ name: Infra CI
 #   diff            Runs `cdk diff` against the real account with a
 #                   read-only role assumed via OIDC. It is green in the
 #                   three skip cases: the event is not a pull request, the
-#                   pull request is from a fork (no OIDC token), or
-#                   CDK_DIFF_ROLE_ARN is unset (account not bootstrapped
-#                   yet). It prints a notice and skips every later step.
-#                   Once the gate is open it fails if AWS_ACCOUNT_ID or
-#                   AWS_REGION is unset, or if `cdk diff` itself fails.
+#                   pull request is from a fork (no OIDC token, no
+#                   secrets), or the secret CDK_DIFF_ROLE_ARN is unset
+#                   (account not bootstrapped yet). It prints a notice and
+#                   skips every later step. Once the gate is open it fails
+#                   if AWS_REGION is unset, if the account ID cannot be
+#                   derived from the role ARN, or if `cdk diff` itself
+#                   fails.
 #
 # --- Required GitHub configuration ------------------------------------------
-#   Repo Variables (Settings > Secrets and variables > Actions > Variables),
-#   used by the diff job only:
-#     - CDK_DIFF_ROLE_ARN   read-only IAM role to assume via OIDC for the
-#                           diff; leave unset to skip the diff job's work
-#     - AWS_ACCOUNT_ID      target account, masked in the log before any
-#                           AWS step
-#     - AWS_REGION          target region
+#   Used by the diff job only:
+#     - secret CDK_DIFF_ROLE_ARN   (Settings > Secrets and variables >
+#                           Actions > Secrets) read-only IAM role to assume
+#                           via OIDC for the diff. It is also the source of
+#                           the account ID: the first diff step derives it
+#                           from the ARN and masks both before any other
+#                           step runs. Absent for fork PRs; leave it unset
+#                           to skip the diff job's work.
+#     - variable AWS_REGION   target region (not sensitive)
+#   Why a secret: GitHub prints a step's env and with values in the step
+#   header before an ::add-mask:: can take effect, so a variable value
+#   would show in plain text in the public log. Secrets show as ***.
 #   The one-time account setup (bootstrap and the roles) is a manual step,
 #   it is not done by this workflow.
 #
@@ -116,7 +123,8 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
           BASE_REPO: ${{ github.repository }}
-          DIFF_ROLE_ARN: ${{ vars.CDK_DIFF_ROLE_ARN }}
+          # A secret: GitHub shows *** for it in the step header.
+          DIFF_ROLE_ARN: ${{ secrets.CDK_DIFF_ROLE_ARN }}
         run: |
           if [ "${EVENT_NAME}" != "pull_request" ]; then
             echo "::notice::Skipping cdk diff: the event is '${EVENT_NAME}', not a pull request."
@@ -125,33 +133,31 @@ jobs:
             echo "::notice::Skipping cdk diff: this pull request comes from a fork, which gets no OIDC token."
             echo "enabled=false" >> "$GITHUB_OUTPUT"
           elif [ -z "${DIFF_ROLE_ARN}" ]; then
-            echo "::notice::Skipping cdk diff: the repo variable CDK_DIFF_ROLE_ARN is not set (account not bootstrapped yet)."
+            echo "::notice::Skipping cdk diff: the repo secret CDK_DIFF_ROLE_ARN is not set (account not bootstrapped yet, or a fork pull request, which gets no secrets)."
             echo "enabled=false" >> "$GITHUB_OUTPUT"
           else
+            # The account ID is field 5 of the role ARN. Mask both before
+            # anything else: never print either value. An empty value passed
+            # to ::add-mask:: is a problem, so skip it.
+            IFS=: read -r _ _ _ _ account_id _ <<< "${DIFF_ROLE_ARN}"
+            for value in "${DIFF_ROLE_ARN}" "${account_id}"; do
+              if [ -n "${value}" ]; then
+                echo "::add-mask::${value}"
+              fi
+            done
+            echo "AWS_ACCOUNT_ID=${account_id}" >> "$GITHUB_ENV"
             echo "enabled=true" >> "$GITHUB_OUTPUT"
           fi
-
-      - name: Mask account identifiers
-        if: steps.gate.outputs.enabled == 'true'
-        env:
-          ACCOUNT_ID: ${{ vars.AWS_ACCOUNT_ID }}
-          DIFF_ROLE_ARN: ${{ vars.CDK_DIFF_ROLE_ARN }}
-        run: |
-          # An empty value passed to ::add-mask:: is a problem, so skip it.
-          for value in "${ACCOUNT_ID}" "${DIFF_ROLE_ARN}"; do
-            if [ -n "${value}" ]; then
-              echo "::add-mask::${value}"
-            fi
-          done
 
       - name: Verify required configuration
         if: steps.gate.outputs.enabled == 'true'
         env:
-          ACCOUNT_ID: ${{ vars.AWS_ACCOUNT_ID }}
           REGION: ${{ vars.AWS_REGION }}
         run: |
-          if [ -z "${ACCOUNT_ID}" ]; then
-            echo "::error::Repo variable AWS_ACCOUNT_ID is not set."
+          # AWS_ACCOUNT_ID comes from the gate step through GITHUB_ENV.
+          # Only report that it is empty, never its value.
+          if [ -z "${AWS_ACCOUNT_ID}" ]; then
+            echo "::error::Could not read the account ID from the secret CDK_DIFF_ROLE_ARN: it is not a valid role ARN."
             exit 1
           fi
           if [ -z "${REGION}" ]; then
@@ -189,7 +195,7 @@ jobs:
         if: steps.gate.outputs.enabled == 'true'
         uses: aws-actions/configure-aws-credentials@v4
         with:
-          role-to-assume: ${{ vars.CDK_DIFF_ROLE_ARN }}
+          role-to-assume: ${{ secrets.CDK_DIFF_ROLE_ARN }}
           aws-region: ${{ vars.AWS_REGION }}
           mask-aws-account-id: true
 
@@ -197,6 +203,6 @@ jobs:
         if: steps.gate.outputs.enabled == 'true'
         working-directory: infra
         env:
-          AWS_ACCOUNT_ID: ${{ vars.AWS_ACCOUNT_ID }}
+          # AWS_ACCOUNT_ID is already set by the gate step (GITHUB_ENV).
           AWS_REGION: ${{ vars.AWS_REGION }}
         run: cdk diff
