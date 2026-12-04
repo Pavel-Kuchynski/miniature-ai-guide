@@ -19,7 +19,7 @@ import logging
 import os
 import time
 import uuid
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 import boto3
 from botocore.exceptions import BotoCoreError, ClientError
@@ -32,7 +32,7 @@ JOB_STATUS_UPLOADED = "UPLOADED"
 JOB_TTL_SECONDS = 7 * 24 * 60 * 60
 
 
-def get_caller_user_id(event: Dict[str, Any]) -> str | None:
+def get_caller_user_id(event: dict[str, Any]) -> str | None:
     """Return the authenticated caller's Cognito `sub`, or `None` when it is unavailable.
 
     The `sub` is the job owner identity. A REST API Cognito authorizer exposes the claims at
@@ -60,13 +60,13 @@ def get_caller_user_id(event: Dict[str, Any]) -> str | None:
     return sub.strip() or None
 
 
-def _child_mapping(parent: Any, key: str) -> Dict[str, Any]:
+def _child_mapping(parent: Any, key: str) -> dict[str, Any]:
     """Return `parent[key]` when `parent` is a dict and that value is a dict, else `{}`."""
     value = parent.get(key) if isinstance(parent, dict) else None
     return value if isinstance(value, dict) else {}
 
 
-def parse_job_id(event: Dict[str, Any]) -> Tuple[Optional[str], Optional[Dict[str, Any]]]:
+def parse_job_id(event: dict[str, Any]) -> tuple[str | None, dict[str, Any] | None]:
     """Parse and validate `jobId` from the event.
 
     The first non-blank string found in the top-level `jobId`, then `queryStringParameters`,
@@ -92,7 +92,7 @@ def parse_job_id(event: Dict[str, Any]) -> Tuple[Optional[str], Optional[Dict[st
     return job_id, None
 
 
-def _extract_job_id(event: Dict[str, Any]) -> Optional[str]:
+def _extract_job_id(event: dict[str, Any]) -> str | None:
     """Return the first non-blank `jobId` string from the event, trimmed, or `None`.
 
     Sources are checked in order: top-level `jobId`, `queryStringParameters`, then the JSON
@@ -157,7 +157,7 @@ def _is_canonical_uuid(value: str) -> bool:
         return False
 
 
-def _invalid_request_response(message: str) -> Dict[str, Any]:
+def _invalid_request_response(message: str) -> dict[str, Any]:
     """Build the standard `400 InvalidRequest` API-Gateway-style error response."""
     return {
         "statusCode": 400,
@@ -166,7 +166,7 @@ def _invalid_request_response(message: str) -> Dict[str, Any]:
     }
 
 
-def _unauthorized_response() -> Dict[str, Any]:
+def _unauthorized_response() -> dict[str, Any]:
     """Build the standard `401 Unauthorized` API-Gateway-style error response."""
     return {
         "statusCode": 401,
@@ -175,7 +175,7 @@ def _unauthorized_response() -> Dict[str, Any]:
     }
 
 
-def _not_found_response() -> Dict[str, Any]:
+def _not_found_response() -> dict[str, Any]:
     """Build the `404 NotFound` response.
 
     Used both when the job does not exist and when it is owned by another user, so the
@@ -188,7 +188,7 @@ def _not_found_response() -> Dict[str, Any]:
     }
 
 
-def list_uploaded_images(job_id: str) -> List[str]:
+def list_uploaded_images(job_id: str) -> list[str]:
     """List a job's uploaded reference images in S3.
 
     Lists all objects under the `uploads/<job_id>/` prefix in the `UPLOAD_BUCKET_NAME`
@@ -221,7 +221,7 @@ def list_uploaded_images(job_id: str) -> List[str]:
     s3_client = boto3.client("s3")
     paginator = s3_client.get_paginator("list_objects_v2")
 
-    keys: List[str] = []
+    keys: list[str] = []
     for page in paginator.paginate(Bucket=bucket_name, Prefix=prefix):
         for obj in page.get("Contents", []):
             key = obj["Key"]
@@ -233,8 +233,8 @@ def list_uploaded_images(job_id: str) -> List[str]:
 
 
 def put_job_item(
-    job_id: str, image_urls: List[str], user_id: str
-) -> Tuple[bool, Dict[str, Any]]:
+    job_id: str, image_urls: list[str], user_id: str
+) -> tuple[bool, dict[str, Any]]:
     """Create the job item in DynamoDB, owned by `user_id`, idempotently.
 
     Attempts an optimistic `PutItem` with `attribute_not_exists(jobId)` so the common,
@@ -270,7 +270,7 @@ def put_job_item(
     table_name = os.environ["JOBS_TABLE_NAME"]
     dynamodb_client = boto3.client("dynamodb")
 
-    now = datetime.datetime.now(datetime.timezone.utc).isoformat()
+    now = datetime.datetime.now(datetime.UTC).isoformat()
     ttl = int(time.time()) + JOB_TTL_SECONDS
 
     item = {
@@ -310,7 +310,7 @@ def put_job_item(
     return True, item
 
 
-def _success_response(status_code: int, job_id: str, job_status: str) -> Dict[str, Any]:
+def _success_response(status_code: int, job_id: str, job_status: str) -> dict[str, Any]:
     """Build a successful API-Gateway-style response with `jobId` and the real `jobStatus`."""
     return {
         "statusCode": status_code,
@@ -322,7 +322,7 @@ def _success_response(status_code: int, job_id: str, job_status: str) -> Dict[st
     }
 
 
-def _missing_images_response(image_count: int) -> Dict[str, Any]:
+def _missing_images_response(image_count: int) -> dict[str, Any]:
     """Build the standard `422 MissingImages` API-Gateway-style error response."""
     return {
         "statusCode": 422,
@@ -335,7 +335,7 @@ def _missing_images_response(image_count: int) -> Dict[str, Any]:
     }
 
 
-def _internal_error_response(message: str) -> Dict[str, Any]:
+def _internal_error_response(message: str) -> dict[str, Any]:
     """Build the standard `500 InternalError` API-Gateway-style error response."""
     return {
         "statusCode": 500,
@@ -347,7 +347,7 @@ def _internal_error_response(message: str) -> Dict[str, Any]:
     }
 
 
-def lambda_handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
+def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     """Orchestrate authentication, validation, S3 checking, and the DynamoDB write.
 
     Implements the full flow: require the caller's Cognito `sub`, parse the jobId, list

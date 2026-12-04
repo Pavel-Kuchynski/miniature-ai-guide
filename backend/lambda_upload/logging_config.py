@@ -2,8 +2,8 @@
 
 import json
 import logging
-from datetime import datetime, timezone
-from typing import Any, Dict, Tuple
+from datetime import UTC, datetime
+from typing import Any
 
 
 class JSONFormatter(logging.Formatter):
@@ -26,8 +26,8 @@ class JSONFormatter(logging.Formatter):
         Returns:
             JSON-formatted log line as a string.
         """
-        dt = datetime.fromtimestamp(record.created, tz=timezone.utc)
-        log_obj: Dict[str, Any] = {
+        dt = datetime.fromtimestamp(record.created, tz=UTC)
+        log_obj: dict[str, Any] = {
             "timestamp": dt.isoformat(),
             "level": record.levelname,
             "jobId": record.__dict__.get("jobId", "unknown"),
@@ -45,8 +45,8 @@ class StructuredLoggerAdapter(logging.LoggerAdapter):
     """
 
     def process(
-        self, msg: str, kwargs: Dict[str, Any]
-    ) -> Tuple[str, Dict[str, Any]]:
+        self, msg: str, kwargs: dict[str, Any]
+    ) -> tuple[str, dict[str, Any]]:
         """Inject extra fields into the log record.
 
         Args:

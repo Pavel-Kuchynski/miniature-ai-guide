@@ -12,7 +12,7 @@ import functools
 import io
 import json
 import os
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 import boto3
 from botocore.exceptions import BotoCoreError, ClientError
@@ -33,19 +33,19 @@ VALLEJO_CSV_KEY = "vallejo/vallejo_colors.csv"
 PRESIGNED_URL_TTL_SECONDS = 3600
 
 
-@functools.lru_cache(maxsize=None)
+@functools.cache
 def _get_client(service_name: str) -> Any:
     """Return a boto3 client, created at most once per execution context."""
     return boto3.client(service_name)
 
 
-@functools.lru_cache(maxsize=None)
+@functools.cache
 def _get_management_client(endpoint_url: str) -> Any:
     """Return an API Gateway management API client for one endpoint, created at most once."""
     return boto3.client("apigatewaymanagementapi", endpoint_url=endpoint_url)
 
 
-def parse_message(event: Dict[str, Any]) -> Optional[ResultMessage]:
+def parse_message(event: dict[str, Any]) -> ResultMessage | None:
     """Parse and validate the first SQS record of a result-queue event.
 
     Never raises: every malformed shape returns `None`. A `status` that is not a `JobStatus`
@@ -97,14 +97,16 @@ def parse_message(event: Dict[str, Any]) -> Optional[ResultMessage]:
     )
 
 
-def _parse_hex(value: Any) -> Tuple[int, int, int]:
+def _parse_hex(value: Any) -> tuple[int, int, int]:
     """Convert a `RRGGBB` / `#RRGGBB` hex string to an `(r, g, b)` tuple.
 
     Raises:
         ValueError: If the value is not a 6-digit hex colour.
     """
     if not isinstance(value, str):
-        raise ValueError(f"Invalid hex colour: {value!r}")
+        raise ValueError(  # noqa: TRY004 - ValueError is the contract
+            f"Invalid hex colour: {value!r}"
+        )
     digits = value.strip().lstrip("#")
     if len(digits) != 6:
         raise ValueError(f"Invalid hex colour: {value!r}")
@@ -112,7 +114,7 @@ def _parse_hex(value: Any) -> Tuple[int, int, int]:
 
 
 @functools.lru_cache(maxsize=1)
-def _load_vallejo_palette() -> Tuple[Dict[str, Any], ...]:
+def _load_vallejo_palette() -> tuple[dict[str, Any], ...]:
     """Read and parse `vallejo/vallejo_colors.csv` from `STATIC_BUCKET_NAME`.
 
     The CSV is static, so the parsed palette is cached for the life of the execution
@@ -143,7 +145,7 @@ def _load_vallejo_palette() -> Tuple[Dict[str, Any], ...]:
     return tuple(palette)
 
 
-def _group_by_vallejo_color(colors: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def _group_by_vallejo_color(colors: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Merge colour entries that resolve to the same Vallejo paint into one entry.
 
     Entries are keyed by `vallejo_color["reference"]`, so a paint that several details
@@ -162,11 +164,13 @@ def _group_by_vallejo_color(colors: List[Dict[str, Any]]) -> List[Dict[str, Any]
     Raises:
         ValueError: If an entry's `detail` is not a string (the join would fail).
     """
-    groups: Dict[str, List[Dict[str, Any]]] = {}
+    groups: dict[str, list[dict[str, Any]]] = {}
     for color in colors:
         detail = color.get("detail")
         if not isinstance(detail, str):
-            raise ValueError(f"Invalid detail in color entry: {detail!r}")
+            raise ValueError(  # noqa: TRY004 - ValueError is the contract
+                f"Invalid detail in color entry: {detail!r}"
+            )
         groups.setdefault(color["vallejo_color"]["reference"], []).append(color)
 
     return [
@@ -179,7 +183,7 @@ def _group_by_vallejo_color(colors: List[Dict[str, Any]]) -> List[Dict[str, Any]
     ]
 
 
-def find_vallejo_colors(result_json: Dict[str, Any]) -> Dict[str, Any]:
+def find_vallejo_colors(result_json: dict[str, Any]) -> dict[str, Any]:
     """Map every colour of the bedrock result JSON to a Vallejo paint, one row per paint.
 
     The nearest paint is the one with the smallest squared Euclidean distance in RGB
@@ -203,13 +207,17 @@ def find_vallejo_colors(result_json: Dict[str, Any]) -> Dict[str, Any]:
     """
     colors = result_json.get("colors")
     if not isinstance(colors, list):
-        raise ValueError("Result JSON has no 'colors' list")
+        raise ValueError(  # noqa: TRY004 - ValueError is the contract
+            "Result JSON has no 'colors' list"
+        )
 
     palette = _load_vallejo_palette()
     enriched_colors = []
     for color in colors:
         if not isinstance(color, dict):
-            raise ValueError(f"Invalid color entry: {color!r}")
+            raise ValueError(  # noqa: TRY004 - ValueError is the contract
+                f"Invalid color entry: {color!r}"
+            )
         r, g, b = _parse_hex(color.get("paint"))
         nearest = min(
             palette,
@@ -256,7 +264,9 @@ def store_vallejo_result(job_id: str) -> None:
     except json.JSONDecodeError as exc:
         raise ValueError(f"{RESULT_JSON_NAME} is not valid JSON") from exc
     if not isinstance(result_json, dict):
-        raise ValueError(f"{RESULT_JSON_NAME} must contain a JSON object")
+        raise ValueError(  # noqa: TRY004 - ValueError is the contract
+            f"{RESULT_JSON_NAME} must contain a JSON object"
+        )
 
     s3_client.put_object(
         Bucket=bucket_name,
@@ -283,7 +293,7 @@ def _presign_job_file(job_id: str, file_name: str) -> str:
     )
 
 
-def generate_result_urls(job_id: str) -> Dict[str, str]:
+def generate_result_urls(job_id: str) -> dict[str, str]:
     """Generate presigned GET URLs for the result files of a job.
 
     Files are expected under `painted_images/<job_id>/` in `PAINT_BUCKET_NAME`.
@@ -323,7 +333,7 @@ def generate_image_url(job_id: str) -> str:
     return _presign_job_file(job_id, RESULT_IMAGE_NAME)
 
 
-def get_connection_id(job_id: str) -> Optional[str]:
+def get_connection_id(job_id: str) -> str | None:
     """Look up the WebSocket connectionId stored on the job record.
 
     Args:
@@ -370,7 +380,7 @@ def _to_management_endpoint(ws_base_url: str) -> str:
     return base
 
 
-def send_to_connection(connection_id: str, message: Dict[str, Any]) -> bool:
+def send_to_connection(connection_id: str, message: dict[str, Any]) -> bool:
     """Post a JSON message to a WebSocket connection.
 
     Args:
@@ -431,7 +441,7 @@ def _report_failure(
         )
 
 
-def lambda_handler(event: Dict[str, Any], context: Any) -> None:
+def lambda_handler(event: dict[str, Any], context: Any) -> None:
     """Deliver a finished job's result to the client over WebSocket.
 
     Triggered by SQS. For `PAINTED` jobs (the painted image is ready, the colours are not)
@@ -488,7 +498,7 @@ def lambda_handler(event: Dict[str, Any], context: Any) -> None:
         log.warning("No WebSocket connection for job; skipping", extra={"stage": "get_connection"})
         return
 
-    message: Dict[str, Any] = {"jobId": job_id, "status": parsed.status}
+    message: dict[str, Any] = {"jobId": job_id, "status": parsed.status}
     if parsed.status == JobStatus.PAINTED:
         try:
             message["imageUrl"] = generate_image_url(job_id)

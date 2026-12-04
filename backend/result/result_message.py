@@ -1,7 +1,6 @@
 """Typed view of a message received from the result SQS queue."""
 
 from dataclasses import dataclass
-from typing import Optional
 
 from job_status import JobStatus
 
@@ -20,4 +19,4 @@ class ResultMessage:
 
     job_id: str
     status: JobStatus
-    failure_message: Optional[str] = None
+    failure_message: str | None = None

@@ -5,12 +5,12 @@ Kept byte-identical in `backend/open_connection` and `backend/close_connection`;
 
 import json
 import logging
-from datetime import datetime, timezone
-from typing import Any, Dict, Tuple
+from datetime import UTC, datetime
+from typing import Any
 
 # Correlation fields injected by StructuredLoggerAdapter. "unknown" is emitted when a field is not
 # bound to the adapter, so every line has the same schema for CloudWatch Logs Insights queries.
-_CONTEXT_FIELDS: Tuple[str, ...] = ("jobId", "connectionId", "stage")
+_CONTEXT_FIELDS: tuple[str, ...] = ("jobId", "connectionId", "stage")
 
 
 class JSONFormatter(logging.Formatter):
@@ -34,8 +34,8 @@ class JSONFormatter(logging.Formatter):
         Returns:
             JSON-formatted log line as a string.
         """
-        dt = datetime.fromtimestamp(record.created, tz=timezone.utc)
-        log_obj: Dict[str, Any] = {
+        dt = datetime.fromtimestamp(record.created, tz=UTC)
+        log_obj: dict[str, Any] = {
             "timestamp": dt.isoformat(),
             "level": record.levelname,
             "message": record.getMessage(),
@@ -53,8 +53,8 @@ class StructuredLoggerAdapter(logging.LoggerAdapter):
     """
 
     def process(
-        self, msg: str, kwargs: Dict[str, Any]
-    ) -> Tuple[str, Dict[str, Any]]:
+        self, msg: str, kwargs: dict[str, Any]
+    ) -> tuple[str, dict[str, Any]]:
         """Inject correlation fields into the log record.
 
         Args:

@@ -27,7 +27,7 @@ Use this skill for all Python code written or reviewed in this repository.
 * Prefer f-strings.
 * Use standard library, third-party, and local import groups.
 * Match formatting of nearby existing code.
-* Do not introduce Black, Ruff, MyPy, or repository-wide tooling unless explicitly requested.
+* Do not introduce Black, MyPy, or other repository-wide tooling unless explicitly requested. The one exception is the CI gate `ruff check backend infra` with `ruff.toml` (default rule set, no formatter): code must pass it.
 
 ## Naming
 

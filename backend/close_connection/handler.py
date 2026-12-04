@@ -7,7 +7,7 @@ job has since been attached to a newer connection, is a successful no-op.
 
 import json
 import os
-from typing import Any, Dict
+from typing import Any
 
 import boto3
 from botocore.exceptions import ClientError
@@ -33,7 +33,7 @@ class ConnectionIndexIntegrityError(Exception):
     """
 
 
-def _response(status_code: int, body: Dict[str, Any]) -> Dict[str, Any]:
+def _response(status_code: int, body: dict[str, Any]) -> dict[str, Any]:
     """Build an API-Gateway-style JSON response.
 
     Args:
@@ -137,7 +137,7 @@ def _remove_connection_from_dynamodb(
     )
 
 
-def lambda_handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
+def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     """Handle WebSocket disconnection and cleanup.
 
     Resolves the job owning the connectionId and clears its connection attributes. Returns 200
@@ -211,7 +211,7 @@ def lambda_handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
         error_log = StructuredLoggerAdapter(
             logger, {"connectionId": connection_id, "stage": "error"}
         )
-        error_log.error(f"Connection index integrity error: {str(e)}")
+        error_log.error(f"Connection index integrity error: {e!s}")
         return _response(
             500,
             {
@@ -223,7 +223,7 @@ def lambda_handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
         error_log = StructuredLoggerAdapter(
             logger, {"connectionId": connection_id, "stage": "error"}
         )
-        error_log.error(f"Failed to query jobs table: {str(e)}")
+        error_log.error(f"Failed to query jobs table: {e!s}")
         return _response(
             500,
             {
@@ -252,7 +252,7 @@ def lambda_handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
                     "message": "Connection already closed",
                 },
             )
-        log.error(f"Failed to remove connection: {str(e)}")
+        log.error(f"Failed to remove connection: {e!s}")
         return _response(
             500,
             {

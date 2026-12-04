@@ -73,7 +73,7 @@ The ID token must satisfy:
 ## Entry Point
 
 ```python
-lambda_handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]
+lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]
 ```
 
 `context` is unused. The handler returns an API-Gateway-style response (`statusCode`, `headers`, `body` as a JSON string).

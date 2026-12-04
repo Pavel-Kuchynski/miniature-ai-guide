@@ -2,8 +2,8 @@
 
 import json
 import logging
-from datetime import datetime, timezone
-from typing import Any, Dict
+from datetime import UTC, datetime
+from typing import Any
 
 UNKNOWN = "unknown"
 
@@ -31,8 +31,8 @@ class JSONFormatter(logging.Formatter):
             JSON-formatted log line as a string. Non-JSON-serializable values are
             rendered with `str()`.
         """
-        dt = datetime.fromtimestamp(record.created, tz=timezone.utc)
-        log_obj: Dict[str, Any] = {
+        dt = datetime.fromtimestamp(record.created, tz=UTC)
+        log_obj: dict[str, Any] = {
             "timestamp": dt.isoformat(),
             "level": record.levelname,
             "jobId": record.__dict__.get("jobId", UNKNOWN),

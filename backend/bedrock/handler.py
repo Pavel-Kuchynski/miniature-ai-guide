@@ -15,7 +15,7 @@ import functools
 import json
 import os
 import re
-from typing import TYPE_CHECKING, Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any
 
 import boto3
 from botocore.config import Config
@@ -47,7 +47,7 @@ RESULT_JSON_KEY_TEMPLATE = "painted_images/{job_id}/result.json"
 S3_NOT_FOUND_CODES = frozenset({"404", "NoSuchKey"})
 
 
-@functools.lru_cache(maxsize=None)
+@functools.cache
 def _get_client(service_name: str) -> Any:
     """Return a boto3 client for a service, creating it at most once per execution context.
 
@@ -92,7 +92,7 @@ def _get_bedrock_client(read_timeout_seconds: int) -> Any:
     )
 
 
-def parse_job_id(event: Dict[str, Any]) -> Optional[str]:
+def parse_job_id(event: dict[str, Any]) -> str | None:
     """Parse and validate `jobId` from the first SQS record.
 
     Args:
@@ -146,7 +146,7 @@ def download_painted_image_from_s3(job_id: str) -> bytes:
     s3_client: S3Client = _get_client("s3")
 
     paginator = s3_client.get_paginator("list_objects_v2")
-    keys: List[str] = []
+    keys: list[str] = []
     for page in paginator.paginate(Bucket=bucket_name, Prefix=prefix):
         for obj in page.get("Contents", []):
             key = obj["Key"]
@@ -276,7 +276,7 @@ def invoke_bedrock(image: bytes, prompt: str) -> str:
     return text
 
 
-def parse_model_output(text: str) -> Dict[str, Any]:
+def parse_model_output(text: str) -> dict[str, Any]:
     """Parse and validate the JSON document the model was prompted to return.
 
     Expected shape: `{"colors": [{"detail": "<name>", "paint": "<RRGGBB>"}, ...]}` with
@@ -307,7 +307,9 @@ def parse_model_output(text: str) -> Dict[str, Any]:
 
     for entry in colors:
         if not isinstance(entry, dict):
-            raise ValueError("Each 'colors' entry must be an object")
+            raise ValueError(  # noqa: TRY004 - ValueError is the contract
+                "Each 'colors' entry must be an object"
+            )
         detail = entry.get("detail")
         paint = entry.get("paint")
         if not isinstance(detail, str) or not detail.strip():
@@ -349,7 +351,7 @@ def result_exists(job_id: str) -> bool:
     return True
 
 
-def upload_result_to_s3(job_id: str, result: Dict[str, Any]) -> str:
+def upload_result_to_s3(job_id: str, result: dict[str, Any]) -> str:
     """Store the validated model output as `painted_images/<job_id>/result.json`.
 
     Args:
@@ -379,7 +381,7 @@ def upload_result_to_s3(job_id: str, result: Dict[str, Any]) -> str:
     return key
 
 
-def get_job_status(job_id: str) -> Optional[str]:
+def get_job_status(job_id: str) -> str | None:
     """Retrieve the job status from DynamoDB.
 
     Args:
@@ -432,13 +434,13 @@ def update_job_status(job_id: str, status: JobStatus) -> None:
         ConditionExpression="jobStatus = :expected",
         ExpressionAttributeValues={
             ":status": {"S": str(status)},
-            ":now": {"S": datetime.datetime.now(datetime.timezone.utc).isoformat()},
+            ":now": {"S": datetime.datetime.now(datetime.UTC).isoformat()},
             ":expected": {"S": JobStatus.PAINTED.value},
         },
     )
 
 
-def _send_result_message(message: Dict[str, str]) -> None:
+def _send_result_message(message: dict[str, str]) -> None:
     """Send one JSON message to the result SQS queue.
 
     Args:
@@ -500,10 +502,9 @@ def _report_failure(job_id: str, exc: Exception) -> None:
     reason = f"Guide generation failed: {type(exc).__name__}"
     try:
         notify_result_failure(job_id, reason)
-    except (ClientError, BotoCoreError, KeyError) as notify_exc:
+    except (ClientError, BotoCoreError, KeyError):
         logger.exception(
-            "Failed to send failure notification to result queue: %s",
-            notify_exc,
+            "Failed to send failure notification to result queue",
             extra={"jobId": job_id, "stage": "report_failure_error"},
         )
 
@@ -519,10 +520,9 @@ def _mark_failed(job_id: str) -> None:
     """
     try:
         update_job_status(job_id, JobStatus.FAILED)
-    except (ClientError, BotoCoreError, KeyError) as exc:
+    except (ClientError, BotoCoreError, KeyError):
         logger.exception(
-            "Failed to update job status to FAILED: %s",
-            exc,
+            "Failed to update job status to FAILED",
             extra={"jobId": job_id, "stage": "update_status_failed_error"},
         )
 
@@ -555,7 +555,7 @@ def _process_painted_image(job_id: str) -> None:
     upload_result_to_s3(job_id, result)
 
 
-def lambda_handler(event: Dict[str, Any], context: Any) -> None:
+def lambda_handler(event: dict[str, Any], context: Any) -> None:
     """Orchestrate the Bedrock step: image + prompt -> Bedrock -> result.json -> notify -> status.
 
     Triggered by SQS. The job's current status decides the path:
@@ -628,9 +628,7 @@ def lambda_handler(event: Dict[str, Any], context: Any) -> None:
         except KeyError:
             raise
         except Exception as exc:
-            log.exception(
-                "Failed to process painted image: %s", exc, extra={"stage": "bedrock_error"}
-            )
+            log.exception("Failed to process painted image", extra={"stage": "bedrock_error"})
             _mark_failed(job_id)
             _report_failure(job_id, exc)
             return
@@ -663,10 +661,9 @@ def _notify_result_or_raise(job_id: str, log: StructuredLoggerAdapter) -> None:
     """
     try:
         notify_result(job_id)
-    except (ClientError, BotoCoreError) as exc:
+    except (ClientError, BotoCoreError):
         log.exception(
-            "Failed to send result notification; SQS will redeliver: %s",
-            exc,
+            "Failed to send result notification; SQS will redeliver",
             extra={"stage": "notify_error"},
         )
         raise

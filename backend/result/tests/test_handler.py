@@ -9,6 +9,7 @@ message.
 
 import copy
 import json
+from typing import ClassVar
 from unittest.mock import MagicMock, patch
 
 import boto3
@@ -436,9 +437,8 @@ class TestSendToConnection:
     def test_reraises_other_client_errors(self):
         client = MagicMock()
         client.post_to_connection.side_effect = _client_error("ForbiddenException")
-        with patch("handler.boto3.client", return_value=client):
-            with pytest.raises(ClientError):
-                send_to_connection(CONNECTION_ID, {})
+        with patch("handler.boto3.client", return_value=client), pytest.raises(ClientError):
+            send_to_connection(CONNECTION_ID, {})
 
     def test_raises_key_error_when_endpoint_not_configured(self, monkeypatch):
         monkeypatch.delenv("VITE_WS_BASE_URL")
@@ -447,8 +447,8 @@ class TestSendToConnection:
 
 
 class TestLambdaHandler:
-    COMPLETED = {"jobId": JOB_ID, "status": "COMPLETED"}
-    PAINTED = {"jobId": JOB_ID, "status": "PAINTED"}
+    COMPLETED: ClassVar[dict[str, str]] = {"jobId": JOB_ID, "status": "COMPLETED"}
+    PAINTED: ClassVar[dict[str, str]] = {"jobId": JOB_ID, "status": "PAINTED"}
 
     def test_sends_urls_for_completed_job(self):
         with patch("handler.get_connection_id", return_value=CONNECTION_ID), patch(
@@ -532,22 +532,28 @@ class TestLambdaHandler:
         ] == ["send"]
 
     def test_reraises_image_presign_errors_for_painted_job(self, caplog):
-        with patch("handler.get_connection_id", return_value=CONNECTION_ID), patch(
-            "handler.generate_image_url", side_effect=_client_error("AccessDenied")
-        ), patch("handler.send_to_connection") as send:
-            with pytest.raises(ClientError):
-                lambda_handler(_event(self.PAINTED), None)
+        with (
+            patch("handler.get_connection_id", return_value=CONNECTION_ID),
+            patch(
+                "handler.generate_image_url", side_effect=_client_error("AccessDenied")
+            ),
+            patch("handler.send_to_connection") as send,
+            pytest.raises(ClientError),
+        ):
+            lambda_handler(_event(self.PAINTED), None)
         send.assert_not_called()
         failure = next(record for record in caplog.records if record.levelname == "ERROR")
         assert (failure.stage, failure.jobId) == ("presign", JOB_ID)
         assert failure.exc_info is not None
 
     def test_reraises_send_errors_for_painted_job(self):
-        with patch("handler.get_connection_id", return_value=CONNECTION_ID), patch(
-            "handler.generate_image_url", return_value="i"
-        ), patch("handler.send_to_connection", side_effect=_client_error("Forbidden")):
-            with pytest.raises(ClientError):
-                lambda_handler(_event(self.PAINTED), None)
+        with (
+            patch("handler.get_connection_id", return_value=CONNECTION_ID),
+            patch("handler.generate_image_url", return_value="i"),
+            patch("handler.send_to_connection", side_effect=_client_error("Forbidden")),
+            pytest.raises(ClientError),
+        ):
+            lambda_handler(_event(self.PAINTED), None)
 
     def test_forwards_failure_message_for_failed_job(self):
         event = _event({"jobId": JOB_ID, "status": "FAILED", "message": "Painting failed: X"})
@@ -568,9 +574,8 @@ class TestLambdaHandler:
         """An unknown status is rejected before any DynamoDB or WebSocket call."""
         with patch("handler.get_connection_id") as lookup, patch(
             "handler.send_to_connection"
-        ) as send:
-            with pytest.raises(ValueError):
-                lambda_handler(_event({"jobId": JOB_ID, "status": "IN_PROGRESS"}), None)
+        ) as send, pytest.raises(ValueError):
+            lambda_handler(_event({"jobId": JOB_ID, "status": "IN_PROGRESS"}), None)
         lookup.assert_not_called()
         send.assert_not_called()
 
@@ -601,9 +606,11 @@ class TestLambdaHandler:
         )
 
     def test_raises_value_error_when_job_not_found(self):
-        with patch("handler.get_connection_id", side_effect=JobNotFoundError("missing")):
-            with pytest.raises(ValueError):
-                lambda_handler(_event(self.COMPLETED), None)
+        with (
+            patch("handler.get_connection_id", side_effect=JobNotFoundError("missing")),
+            pytest.raises(ValueError),
+        ):
+            lambda_handler(_event(self.COMPLETED), None)
 
     def test_propagates_missing_configuration(self, monkeypatch):
         monkeypatch.delenv("JOBS_TABLE_NAME")
@@ -626,32 +633,43 @@ class TestLambdaHandler:
             lambda_handler(_event(self.COMPLETED), None)
 
     def test_reraises_dynamodb_errors(self):
-        with patch("handler.get_connection_id", side_effect=_client_error("Throttling")):
-            with pytest.raises(ClientError):
-                lambda_handler(_event(self.COMPLETED), None)
+        with (
+            patch("handler.get_connection_id", side_effect=_client_error("Throttling")),
+            pytest.raises(ClientError),
+        ):
+            lambda_handler(_event(self.COMPLETED), None)
 
     def test_reraises_presign_errors(self):
-        with patch("handler.get_connection_id", return_value=CONNECTION_ID), patch(
-            "handler.store_vallejo_result"
-        ), patch("handler.generate_result_urls", side_effect=_client_error("AccessDenied")):
-            with pytest.raises(ClientError):
-                lambda_handler(_event(self.COMPLETED), None)
+        with (
+            patch("handler.get_connection_id", return_value=CONNECTION_ID),
+            patch("handler.store_vallejo_result"),
+            patch("handler.generate_result_urls", side_effect=_client_error("AccessDenied")),
+            pytest.raises(ClientError),
+        ):
+            lambda_handler(_event(self.COMPLETED), None)
 
     def test_reraises_send_errors(self):
-        with patch("handler.get_connection_id", return_value=CONNECTION_ID), patch(
-            "handler.store_vallejo_result"
-        ), patch("handler.generate_result_urls", return_value={}), patch(
-            "handler.send_to_connection", side_effect=_client_error("Forbidden")
+        with (
+            patch("handler.get_connection_id", return_value=CONNECTION_ID),
+            patch("handler.store_vallejo_result"),
+            patch("handler.generate_result_urls", return_value={}),
+            patch(
+                "handler.send_to_connection", side_effect=_client_error("Forbidden")
+            ),
+            pytest.raises(ClientError),
         ):
-            with pytest.raises(ClientError):
-                lambda_handler(_event(self.COMPLETED), None)
+            lambda_handler(_event(self.COMPLETED), None)
 
     def test_reraises_vallejo_client_errors_without_sending(self):
-        with patch("handler.get_connection_id", return_value=CONNECTION_ID), patch(
-            "handler.store_vallejo_result", side_effect=_client_error("AccessDenied")
-        ), patch("handler.send_to_connection") as send:
-            with pytest.raises(ClientError):
-                lambda_handler(_event(self.COMPLETED), None)
+        with (
+            patch("handler.get_connection_id", return_value=CONNECTION_ID),
+            patch(
+                "handler.store_vallejo_result", side_effect=_client_error("AccessDenied")
+            ),
+            patch("handler.send_to_connection") as send,
+            pytest.raises(ClientError),
+        ):
+            lambda_handler(_event(self.COMPLETED), None)
         send.assert_not_called()
 
     def test_reports_failure_for_invalid_result_data(self):

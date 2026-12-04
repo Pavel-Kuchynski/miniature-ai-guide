@@ -7,8 +7,7 @@ It validates the handler logic against the test requirements.
 
 import json
 import sys
-from unittest.mock import MagicMock, patch
-from typing import Any, Dict
+from unittest.mock import patch
 
 # Add current directory to path
 sys.path.insert(0, '.')
@@ -85,7 +84,7 @@ def test_missing_images() -> None:
 
     with patch("handler.parse_job_id") as mock_parse, \
          patch("handler.list_uploaded_images") as mock_list, \
-         patch("handler.put_job_item") as mock_put:
+         patch("handler.put_job_item"):
 
         mock_parse.return_value = ("test-job-123", None)
         mock_list.return_value = []  # No images
@@ -207,7 +206,7 @@ if __name__ == "__main__":
     except AssertionError as e:
         print(f"\n✗ Test failed: {e}")
         sys.exit(1)
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - helper script reports any unexpected error
         print(f"\n✗ Unexpected error: {e}")
         import traceback
         traceback.print_exc()

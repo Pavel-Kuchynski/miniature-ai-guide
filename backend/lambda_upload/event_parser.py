@@ -6,7 +6,7 @@ import json
 import logging
 import os
 import re
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -16,7 +16,7 @@ SAFE_FILE_NAME_PATTERN = re.compile(r"[^A-Za-z0-9._-]")
 MAX_FILE_NAME_LENGTH = 255
 
 
-def parse_expires_in(raw_value: str) -> Optional[int]:
+def parse_expires_in(raw_value: str) -> int | None:
     """Parse and bound-check UPLOAD_URL_EXPIRES_SECONDS; return None if invalid."""
     try:
         expires_in = int(raw_value)
@@ -44,7 +44,7 @@ def sanitize_file_name(file_name: str, index: int) -> str:
     return sanitized
 
 
-def normalize_to_list(value: Any) -> List[str]:
+def normalize_to_list(value: Any) -> list[str]:
     """Coerce a query/body value (list, scalar, or comma-separated string) to a list of strings."""
     if value is None:
         return []
@@ -59,7 +59,7 @@ def normalize_to_list(value: Any) -> List[str]:
     return [str(value)]
 
 
-def extract_job_id(event: Dict[str, Any]) -> str:
+def extract_job_id(event: dict[str, Any]) -> str:
     """Extract jobId from query params or JSON body.
 
     Body takes precedence over query string parameters.
@@ -97,10 +97,10 @@ def extract_job_id(event: Dict[str, Any]) -> str:
     return "unknown"
 
 
-def parse_event(event: Dict[str, Any]) -> Tuple[List[str], List[str]]:
+def parse_event(event: dict[str, Any]) -> tuple[list[str], list[str]]:
     """Extract file names and content types from query/body payload."""
-    file_names: List[str] = []
-    content_types: List[str] = []
+    file_names: list[str] = []
+    content_types: list[str] = []
 
     query = event.get("queryStringParameters") or {}
     if isinstance(query, dict):

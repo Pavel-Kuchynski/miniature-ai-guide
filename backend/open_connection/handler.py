@@ -8,8 +8,8 @@ import json
 import os
 import time
 from dataclasses import dataclass
-from datetime import datetime, timezone
-from typing import Any, Dict
+from datetime import UTC, datetime
+from typing import Any
 
 import boto3
 import requests
@@ -22,7 +22,7 @@ from logging_config import StructuredLoggerAdapter, configure_logger
 logger = configure_logger(__name__)
 
 # Cognito's JWKS changes only on key rotation, so an hour bounds JWKS calls per warm container.
-_JWKS_CACHE: Dict[str, Any] = {}
+_JWKS_CACHE: dict[str, Any] = {}
 _JWKS_CACHE_TIME: float = 0.0
 _JWKS_CACHE_TTL: int = 3600  # 1 hour
 # A token whose kid is not cached triggers one forced refresh, so a Cognito key rotation is picked up
@@ -63,7 +63,7 @@ class ConnectionConfig:
     jobs_table_name: str
 
 
-def _response(status_code: int, body: Dict[str, Any]) -> Dict[str, Any]:
+def _response(status_code: int, body: dict[str, Any]) -> dict[str, Any]:
     """Build an API-Gateway-style JSON response.
 
     Args:
@@ -95,7 +95,7 @@ def _log_error(job_id: str, connection_id: str, message: str) -> None:
     error_log.error(message)
 
 
-def _extract_job_id(event: Dict[str, Any]) -> str | None:
+def _extract_job_id(event: dict[str, Any]) -> str | None:
     """Extract jobId from WebSocket event queryStringParameters.
 
     Args:
@@ -108,7 +108,7 @@ def _extract_job_id(event: Dict[str, Any]) -> str | None:
     return query_params.get("jobId")
 
 
-def _extract_connection_id(event: Dict[str, Any]) -> str | None:
+def _extract_connection_id(event: dict[str, Any]) -> str | None:
     """Extract connectionId from WebSocket event requestContext.
 
     Args:
@@ -121,7 +121,7 @@ def _extract_connection_id(event: Dict[str, Any]) -> str | None:
     return request_context.get("connectionId")
 
 
-def _extract_jwt_from_query_params(event: Dict[str, Any]) -> str:
+def _extract_jwt_from_query_params(event: dict[str, Any]) -> str:
     """Extract JWT token from query string parameters.
 
     Args:
@@ -142,7 +142,7 @@ def _extract_jwt_from_query_params(event: Dict[str, Any]) -> str:
     return token
 
 
-def _extract_access_token_from_query_params(event: Dict[str, Any]) -> str | None:
+def _extract_access_token_from_query_params(event: dict[str, Any]) -> str | None:
     """Extract the optional Cognito access token from query string parameters.
 
     The access token is only used to verify the ID token's `at_hash` claim; whether it is
@@ -211,7 +211,7 @@ def _fetch_cognito_jwks(
     region: str,
     user_pool_id: str,
     force_refresh: bool = False,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Fetch the Cognito JWKS, serving the in-memory cache while it is fresh.
 
     Args:
@@ -270,7 +270,7 @@ def _reset_jwks_cache() -> None:
     _JWKS_LAST_FORCED_REFRESH_TIME = 0.0
 
 
-def _find_jwk_by_kid(jwks: Dict[str, Any], kid: str) -> Dict[str, Any] | None:
+def _find_jwk_by_kid(jwks: dict[str, Any], kid: str) -> dict[str, Any] | None:
     """Return the JWK whose `kid` matches, or None.
 
     Args:
@@ -286,7 +286,7 @@ def _find_jwk_by_kid(jwks: Dict[str, Any], kid: str) -> Dict[str, Any] | None:
     return None
 
 
-def _get_cognito_public_key(token: str, region: str, user_pool_id: str) -> Dict[str, Any]:
+def _get_cognito_public_key(token: str, region: str, user_pool_id: str) -> dict[str, Any]:
     """Return the JWK matching the token's kid, refreshing the JWKS once if the kid is unknown.
 
     Args:
@@ -328,7 +328,7 @@ def _validate_cognito_jwt(
     user_pool_id: str,
     client_id: str,
     access_token: str | None = None,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Validate and decode a Cognito ID token.
 
     Validates:
@@ -388,7 +388,7 @@ def _validate_cognito_jwt(
     return decoded
 
 
-def _extract_user_id(event: Dict[str, Any], config: ConnectionConfig) -> str:
+def _extract_user_id(event: dict[str, Any], config: ConnectionConfig) -> str:
     """Authenticate the request and return the caller's Cognito `sub`.
 
     The `sub` is the owner identifier stored on job records, so the value is returned unchanged
@@ -464,13 +464,13 @@ def _store_connection_in_dynamodb(
         ConditionExpression="attribute_exists(jobId) AND userId = :userId",
         ExpressionAttributeValues={
             ":connectionId": connection_id,
-            ":connectedAt": int(datetime.now(timezone.utc).timestamp()),
+            ":connectedAt": int(datetime.now(UTC).timestamp()),
             ":userId": user_id,
         },
     )
 
 
-def lambda_handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
+def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     """Handle WebSocket connection establishment.
 
     Order of checks: request shape (400), server configuration (500), token authentication
@@ -531,13 +531,13 @@ def lambda_handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
     try:
         user_id = _extract_user_id(event, config)
     except CognitoJWTError as e:
-        log.info(f"JWT authentication failed: {str(e)}")
+        log.info(f"JWT authentication failed: {e!s}")
         return _response(401, {
             "error": "Unauthorized",
             "message": "Invalid or missing JWT token",
         })
     except JwksUnavailableError as e:
-        _log_error(job_id, connection_id, f"Cognito JWKS unavailable: {str(e)}")
+        _log_error(job_id, connection_id, f"Cognito JWKS unavailable: {e!s}")
         return _response(503, {
             "error": "ServiceUnavailable",
             "message": "Authentication is temporarily unavailable",
@@ -566,7 +566,7 @@ def lambda_handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
                 "error": "NotFound",
                 "message": "jobId does not exist",
             })
-        _log_error(job_id, connection_id, f"Failed to store connection: {str(e)}")
+        _log_error(job_id, connection_id, f"Failed to store connection: {e!s}")
         return _response(500, {
             "error": "DatabaseError",
             "message": "Failed to store connection",

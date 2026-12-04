@@ -10,7 +10,9 @@ import datetime
 import json
 import logging
 import os
-from typing import Any, Dict, Iterator
+from collections.abc import Iterator
+from typing import Any
+from unittest.mock import patch
 
 import boto3
 import pytest
@@ -20,7 +22,6 @@ from botocore.exceptions import (
     ReadTimeoutError,
 )
 from moto import mock_aws
-from unittest.mock import patch
 
 from handler import (
     _get_client,
@@ -44,7 +45,7 @@ USER_ID = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
 OTHER_USER_ID = "ffffffff-1111-4222-8333-444444444444"
 
 
-def with_rest_claims(event: Dict[str, Any], user_id: str = USER_ID) -> Dict[str, Any]:
+def with_rest_claims(event: dict[str, Any], user_id: str = USER_ID) -> dict[str, Any]:
     """Return a copy of `event` as a REST API Cognito authorizer would deliver it.
 
     Args:
@@ -57,7 +58,7 @@ def with_rest_claims(event: Dict[str, Any], user_id: str = USER_ID) -> Dict[str,
     return {**event, "requestContext": {"authorizer": {"claims": {"sub": user_id}}}}
 
 
-def with_jwt_claims(event: Dict[str, Any], user_id: str = USER_ID) -> Dict[str, Any]:
+def with_jwt_claims(event: dict[str, Any], user_id: str = USER_ID) -> dict[str, Any]:
     """Return a copy of `event` as an HTTP API JWT authorizer would deliver it.
 
     Args:
@@ -276,9 +277,8 @@ class TestListUploadedImages:
 
     def test_missing_bucket_env_var_raises_key_error(self) -> None:
         """Missing UPLOAD_BUCKET_NAME env var should raise KeyError."""
-        with patch.dict(os.environ, {}, clear=True):
-            with pytest.raises(KeyError):
-                list_uploaded_images(JOB_ID)
+        with patch.dict(os.environ, {}, clear=True), pytest.raises(KeyError):
+            list_uploaded_images(JOB_ID)
 
 
 class TestGetCallerUserId:
@@ -394,11 +394,13 @@ class TestGetOwnedJobStatus:
         _create_jobs_table(dynamodb_client)
         timeout = ReadTimeoutError(endpoint_url="https://dynamodb.eu-central-1.amazonaws.com")
 
-        with patch.dict(os.environ, {"JOBS_TABLE_NAME": TABLE_NAME}):
-            with patch("handler._get_client") as mock_get_client:
-                mock_get_client.return_value.get_item.side_effect = timeout
-                with pytest.raises(ReadTimeoutError):
-                    get_owned_job_status(JOB_ID, USER_ID)
+        with (
+            patch.dict(os.environ, {"JOBS_TABLE_NAME": TABLE_NAME}),
+            patch("handler._get_client") as mock_get_client,
+        ):
+            mock_get_client.return_value.get_item.side_effect = timeout
+            with pytest.raises(ReadTimeoutError):
+                get_owned_job_status(JOB_ID, USER_ID)
 
     @mock_aws
     def test_returns_status_when_job_exists(self) -> None:
@@ -418,7 +420,7 @@ class TestGetOwnedJobStatus:
                 "jobStatus": {"S": "UPLOADED"},
                 "userId": {"S": USER_ID},
                 "createdAt": {
-                    "S": datetime.datetime.now(datetime.timezone.utc).isoformat()
+                    "S": datetime.datetime.now(datetime.UTC).isoformat()
                 },
             },
         )
@@ -446,9 +448,8 @@ class TestGetOwnedJobStatus:
 
     def test_missing_table_env_var_raises_key_error(self) -> None:
         """Missing JOBS_TABLE_NAME env var should raise KeyError."""
-        with patch.dict(os.environ, {}, clear=True):
-            with pytest.raises(KeyError):
-                get_owned_job_status(JOB_ID, USER_ID)
+        with patch.dict(os.environ, {}, clear=True), pytest.raises(KeyError):
+            get_owned_job_status(JOB_ID, USER_ID)
 
 
 class TestParseInstruction:
@@ -497,10 +498,10 @@ class TestUpdateJobItem:
                 "jobStatus": {"S": "UPLOADED"},
                 "userId": {"S": USER_ID},
                 "createdAt": {
-                    "S": datetime.datetime.now(datetime.timezone.utc).isoformat()
+                    "S": datetime.datetime.now(datetime.UTC).isoformat()
                 },
                 "updatedAt": {
-                    "S": datetime.datetime.now(datetime.timezone.utc).isoformat()
+                    "S": datetime.datetime.now(datetime.UTC).isoformat()
                 },
             },
         )
@@ -590,9 +591,11 @@ class TestUpdateJobItem:
             },
         )
 
-        with patch.dict(os.environ, {"JOBS_TABLE_NAME": TABLE_NAME}):
-            with pytest.raises(ClientError) as exc_info:
-                update_job_item(JOB_ID, USER_ID, "Paint the cloak red")
+        with (
+            patch.dict(os.environ, {"JOBS_TABLE_NAME": TABLE_NAME}),
+            pytest.raises(ClientError) as exc_info,
+        ):
+            update_job_item(JOB_ID, USER_ID, "Paint the cloak red")
 
         assert exc_info.value.response["Error"]["Code"] == "ConditionalCheckFailedException"
         item = _get_job_item(dynamodb)
@@ -609,9 +612,11 @@ class TestUpdateJobItem:
             Item={"jobId": {"S": JOB_ID}, "jobStatus": {"S": "UPLOADED"}},
         )
 
-        with patch.dict(os.environ, {"JOBS_TABLE_NAME": TABLE_NAME}):
-            with pytest.raises(ClientError) as exc_info:
-                update_job_item(JOB_ID, USER_ID)
+        with (
+            patch.dict(os.environ, {"JOBS_TABLE_NAME": TABLE_NAME}),
+            pytest.raises(ClientError) as exc_info,
+        ):
+            update_job_item(JOB_ID, USER_ID)
 
         assert exc_info.value.response["Error"]["Code"] == "ConditionalCheckFailedException"
         assert _get_job_item(dynamodb)["jobStatus"]["S"] == "UPLOADED"
@@ -634,10 +639,10 @@ class TestUpdateJobItem:
                 "jobStatus": {"S": "IN_PROGRESS"},
                 "userId": {"S": USER_ID},
                 "createdAt": {
-                    "S": datetime.datetime.now(datetime.timezone.utc).isoformat()
+                    "S": datetime.datetime.now(datetime.UTC).isoformat()
                 },
                 "updatedAt": {
-                    "S": datetime.datetime.now(datetime.timezone.utc).isoformat()
+                    "S": datetime.datetime.now(datetime.UTC).isoformat()
                 },
             },
         )
@@ -652,9 +657,8 @@ class TestUpdateJobItem:
 
     def test_missing_table_env_var_raises_key_error(self) -> None:
         """Missing JOBS_TABLE_NAME env var should raise KeyError."""
-        with patch.dict(os.environ, {}, clear=True):
-            with pytest.raises(KeyError):
-                update_job_item(JOB_ID, USER_ID)
+        with patch.dict(os.environ, {}, clear=True), pytest.raises(KeyError):
+            update_job_item(JOB_ID, USER_ID)
 
 
 class TestTriggerGuideCreation:
@@ -677,9 +681,8 @@ class TestTriggerGuideCreation:
 
     def test_missing_queue_url_env_var_raises_key_error(self) -> None:
         """Missing PAINT_QUEUE_URL env var should raise KeyError."""
-        with patch.dict(os.environ, {}, clear=True):
-            with pytest.raises(KeyError):
-                trigger_guide_creation(JOB_ID)
+        with patch.dict(os.environ, {}, clear=True), pytest.raises(KeyError):
+            trigger_guide_creation(JOB_ID)
 
 
 def _create_jobs_table(dynamodb) -> None:
@@ -753,17 +756,18 @@ class TestRevertJobItem:
             Item={"jobId": {"S": JOB_ID}, "jobStatus": {"S": "PAINTED"}, "userId": {"S": USER_ID}},
         )
 
-        with patch.dict(os.environ, {"JOBS_TABLE_NAME": TABLE_NAME}):
-            with pytest.raises(ClientError) as exc_info:
-                revert_job_item(JOB_ID)
+        with (
+            patch.dict(os.environ, {"JOBS_TABLE_NAME": TABLE_NAME}),
+            pytest.raises(ClientError) as exc_info,
+        ):
+            revert_job_item(JOB_ID)
 
         assert exc_info.value.response["Error"]["Code"] == "ConditionalCheckFailedException"
         assert _get_job_item(dynamodb)["jobStatus"]["S"] == "PAINTED"
 
     def test_missing_table_env_var_raises_key_error(self) -> None:
-        with patch.dict(os.environ, {}, clear=True):
-            with pytest.raises(KeyError):
-                revert_job_item(JOB_ID)
+        with patch.dict(os.environ, {}, clear=True), pytest.raises(KeyError):
+            revert_job_item(JOB_ID)
 
 
 class TestLambdaHandlerTriggerFailure:
@@ -845,13 +849,15 @@ class TestLambdaHandlerTriggerFailure:
             "UpdateItem",
         )
 
-        with patch.dict(os.environ, env):
-            with patch("handler.trigger_guide_creation", side_effect=self.SQS_ERROR):
-                with patch("handler.revert_job_item", side_effect=revert_error):
-                    with caplog.at_level(logging.ERROR, logger="handler"):
-                        response = lambda_handler(
-                            with_rest_claims({"pathParameters": {"jobId": JOB_ID}}), None
-                        )
+        with (
+            patch.dict(os.environ, env),
+            patch("handler.trigger_guide_creation", side_effect=self.SQS_ERROR),
+            patch("handler.revert_job_item", side_effect=revert_error),
+            caplog.at_level(logging.ERROR, logger="handler"),
+        ):
+            response = lambda_handler(
+                with_rest_claims({"pathParameters": {"jobId": JOB_ID}}), None
+            )
 
         assert response["statusCode"] == 500
         assert json.loads(response["body"])["message"] == "Failed to trigger guide creation."
@@ -882,12 +888,14 @@ class TestLambdaHandlerTriggerFailure:
             )
             raise self.SQS_ERROR
 
-        with patch.dict(os.environ, env):
-            with patch("handler.trigger_guide_creation", side_effect=_fail_after_status_moves_on):
-                with caplog.at_level(logging.WARNING, logger="handler"):
-                    response = lambda_handler(
-                        with_rest_claims({"pathParameters": {"jobId": JOB_ID}}), None
-                    )
+        with (
+            patch.dict(os.environ, env),
+            patch("handler.trigger_guide_creation", side_effect=_fail_after_status_moves_on),
+            caplog.at_level(logging.WARNING, logger="handler"),
+        ):
+            response = lambda_handler(
+                with_rest_claims({"pathParameters": {"jobId": JOB_ID}}), None
+            )
 
         assert response["statusCode"] == 500
         assert _get_job_item(dynamodb)["jobStatus"]["S"] == "FAILED"
@@ -946,13 +954,15 @@ class TestLambdaHandlerTriggerFailure:
         }
         revert_error = ReadTimeoutError(endpoint_url="https://dynamodb.eu-central-1.amazonaws.com")
 
-        with patch.dict(os.environ, env):
-            with patch("handler.trigger_guide_creation", side_effect=self.SQS_ERROR):
-                with patch("handler.revert_job_item", side_effect=revert_error):
-                    with caplog.at_level(logging.ERROR, logger="handler"):
-                        response = lambda_handler(
-                            with_rest_claims({"pathParameters": {"jobId": JOB_ID}}), None
-                        )
+        with (
+            patch.dict(os.environ, env),
+            patch("handler.trigger_guide_creation", side_effect=self.SQS_ERROR),
+            patch("handler.revert_job_item", side_effect=revert_error),
+            caplog.at_level(logging.ERROR, logger="handler"),
+        ):
+            response = lambda_handler(
+                with_rest_claims({"pathParameters": {"jobId": JOB_ID}}), None
+            )
 
         assert response["statusCode"] == 500
         assert json.loads(response["body"])["message"] == "Failed to trigger guide creation."
@@ -981,24 +991,23 @@ class TestLambdaHandlerExceptions:
         """DynamoDB ClientError when getting job status should return 500."""
         event = with_rest_claims({"pathParameters": {"jobId": JOB_ID}})
 
-        with patch.dict(os.environ, env_vars):
-            with patch("handler.get_owned_job_status") as mock_get:
-                mock_get.side_effect = ClientError(
-                    {
-                        "Error": {
-                            "Code": "ThrottlingException",
-                            "Message": "Rate exceeded",
-                        }
-                    },
-                    "GetItem",
-                )
+        with patch.dict(os.environ, env_vars), patch("handler.get_owned_job_status") as mock_get:
+            mock_get.side_effect = ClientError(
+                {
+                    "Error": {
+                        "Code": "ThrottlingException",
+                        "Message": "Rate exceeded",
+                    }
+                },
+                "GetItem",
+            )
 
-                response = lambda_handler(event, None)
+            response = lambda_handler(event, None)
 
-                assert response["statusCode"] == 500
-                body = json.loads(response["body"])
-                assert body["error"] == "InternalError"
-                assert "Failed to check job status" in body["message"]
+            assert response["statusCode"] == 500
+            body = json.loads(response["body"])
+            assert body["error"] == "InternalError"
+            assert "Failed to check job status" in body["message"]
 
     def test_client_error_is_logged_with_traceback_and_not_leaked(
         self, env_vars, caplog: pytest.LogCaptureFixture
@@ -1010,10 +1019,12 @@ class TestLambdaHandlerExceptions:
             "GetItem",
         )
 
-        with patch.dict(os.environ, env_vars):
-            with patch("handler.get_owned_job_status", side_effect=error):
-                with caplog.at_level(logging.ERROR, logger="handler"):
-                    response = lambda_handler(event, None)
+        with (
+            patch.dict(os.environ, env_vars),
+            patch("handler.get_owned_job_status", side_effect=error),
+            caplog.at_level(logging.ERROR, logger="handler"),
+        ):
+            response = lambda_handler(event, None)
 
         [record] = [r for r in caplog.records if r.levelno == logging.ERROR]
         assert record.stage == "get_status"
@@ -1060,23 +1071,22 @@ class TestLambdaHandlerExceptions:
             },
         )
 
-        with patch.dict(os.environ, env_vars):
-            with patch("handler.list_uploaded_images") as mock_list:
-                mock_list.side_effect = ClientError(
-                    {
-                        "Error": {
-                            "Code": "NoSuchBucket",
-                            "Message": "Bucket not found",
-                        }
-                    },
-                    "ListObjectsV2",
-                )
+        with patch.dict(os.environ, env_vars), patch("handler.list_uploaded_images") as mock_list:
+            mock_list.side_effect = ClientError(
+                {
+                    "Error": {
+                        "Code": "NoSuchBucket",
+                        "Message": "Bucket not found",
+                    }
+                },
+                "ListObjectsV2",
+            )
 
-                response = lambda_handler(event, None)
+            response = lambda_handler(event, None)
 
-                assert response["statusCode"] == 500
-                body = json.loads(response["body"])
-                assert "Failed to list uploaded images" in body["message"]
+            assert response["statusCode"] == 500
+            body = json.loads(response["body"])
+            assert "Failed to list uploaded images" in body["message"]
 
     @mock_aws
     def test_s3_key_error_on_list_images_returns_500(
@@ -1149,23 +1159,22 @@ class TestLambdaHandlerExceptions:
             },
         )
 
-        with patch.dict(os.environ, env_vars):
-            with patch("handler.update_job_item") as mock_update:
-                mock_update.side_effect = ClientError(
-                    {
-                        "Error": {
-                            "Code": "AccessDeniedException",
-                            "Message": "Access denied",
-                        }
-                    },
-                    "UpdateItem",
-                )
+        with patch.dict(os.environ, env_vars), patch("handler.update_job_item") as mock_update:
+            mock_update.side_effect = ClientError(
+                {
+                    "Error": {
+                        "Code": "AccessDeniedException",
+                        "Message": "Access denied",
+                    }
+                },
+                "UpdateItem",
+            )
 
-                response = lambda_handler(event, None)
+            response = lambda_handler(event, None)
 
-                assert response["statusCode"] == 500
-                body = json.loads(response["body"])
-                assert "Failed to record job" in body["message"]
+            assert response["statusCode"] == 500
+            body = json.loads(response["body"])
+            assert "Failed to record job" in body["message"]
 
     @mock_aws
     def test_dynamodb_key_error_on_update_job_returns_500(self) -> None:
@@ -1246,23 +1255,25 @@ class TestLambdaHandlerExceptions:
             },
         )
 
-        with patch.dict(os.environ, env_vars):
-            with patch("handler.trigger_guide_creation") as mock_trigger:
-                mock_trigger.side_effect = ClientError(
-                    {
-                        "Error": {
-                            "Code": "QueueDoesNotExist",
-                            "Message": "Queue not found",
-                        }
-                    },
-                    "SendMessage",
-                )
+        with (
+            patch.dict(os.environ, env_vars),
+            patch("handler.trigger_guide_creation") as mock_trigger,
+        ):
+            mock_trigger.side_effect = ClientError(
+                {
+                    "Error": {
+                        "Code": "QueueDoesNotExist",
+                        "Message": "Queue not found",
+                    }
+                },
+                "SendMessage",
+            )
 
-                response = lambda_handler(event, None)
+            response = lambda_handler(event, None)
 
-                assert response["statusCode"] == 500
-                body = json.loads(response["body"])
-                assert "Failed to trigger guide creation" in body["message"]
+            assert response["statusCode"] == 500
+            body = json.loads(response["body"])
+            assert "Failed to trigger guide creation" in body["message"]
 
     @mock_aws
     def test_sqs_key_error_on_trigger_returns_500(
@@ -1318,10 +1329,12 @@ class TestLambdaHandlerExceptions:
         event = with_rest_claims({"pathParameters": {"jobId": JOB_ID}})
         timeout = ConnectTimeoutError(endpoint_url="https://dynamodb.eu-central-1.amazonaws.com")
 
-        with patch.dict(os.environ, env_vars):
-            with patch("handler.get_owned_job_status", side_effect=timeout):
-                with caplog.at_level(logging.ERROR, logger="handler"):
-                    response = lambda_handler(event, None)
+        with (
+            patch.dict(os.environ, env_vars),
+            patch("handler.get_owned_job_status", side_effect=timeout),
+            caplog.at_level(logging.ERROR, logger="handler"),
+        ):
+            response = lambda_handler(event, None)
 
         assert response["statusCode"] == 500
         assert json.loads(response["body"]) == {
@@ -1338,11 +1351,13 @@ class TestLambdaHandlerExceptions:
         event = with_rest_claims({"pathParameters": {"jobId": JOB_ID}})
         timeout = ReadTimeoutError(endpoint_url="https://s3.eu-central-1.amazonaws.com")
 
-        with patch.dict(os.environ, env_vars):
-            with patch("handler.get_owned_job_status", return_value="UPLOADED"):
-                with patch("handler.list_uploaded_images", side_effect=timeout):
-                    with patch("handler.update_job_item") as mock_update:
-                        response = lambda_handler(event, None)
+        with (
+            patch.dict(os.environ, env_vars),
+            patch("handler.get_owned_job_status", return_value="UPLOADED"),
+            patch("handler.list_uploaded_images", side_effect=timeout),
+            patch("handler.update_job_item") as mock_update,
+        ):
+            response = lambda_handler(event, None)
 
         assert response["statusCode"] == 500
         assert json.loads(response["body"])["message"] == "Failed to list uploaded images."
@@ -1358,13 +1373,15 @@ class TestLambdaHandlerExceptions:
         event = with_rest_claims({"pathParameters": {"jobId": JOB_ID}})
         timeout = ReadTimeoutError(endpoint_url="https://dynamodb.eu-central-1.amazonaws.com")
 
-        with patch.dict(os.environ, env_vars):
-            with patch("handler.get_owned_job_status", return_value="UPLOADED"):
-                with patch("handler.list_uploaded_images", return_value=[f"s3://b/{JOB_ID}/a.png"]):
-                    with patch("handler.update_job_item", side_effect=timeout):
-                        with patch("handler.revert_job_item") as mock_revert:
-                            with patch("handler.trigger_guide_creation") as mock_trigger:
-                                response = lambda_handler(event, None)
+        with (
+            patch.dict(os.environ, env_vars),
+            patch("handler.get_owned_job_status", return_value="UPLOADED"),
+            patch("handler.list_uploaded_images", return_value=[f"s3://b/{JOB_ID}/a.png"]),
+            patch("handler.update_job_item", side_effect=timeout),
+            patch("handler.revert_job_item") as mock_revert,
+            patch("handler.trigger_guide_creation") as mock_trigger,
+        ):
+            response = lambda_handler(event, None)
 
         assert response["statusCode"] == 500
         assert json.loads(response["body"])["message"] == "Failed to record job."
@@ -1417,20 +1434,19 @@ class TestLambdaHandlerExceptions:
                 "UPLOAD_BUCKET_NAME": BUCKET_NAME,
                 "PAINT_QUEUE_URL": queue_url,
             },
-        ):
-            with patch("handler.update_job_item") as mock_update:
-                mock_update.side_effect = ClientError(
-                    {
-                        "Error": {
-                            "Code": "ConditionalCheckFailedException",
-                            "Message": "Condition check failed",
-                        }
-                    },
-                    "UpdateItem",
-                )
+        ), patch("handler.update_job_item") as mock_update:
+            mock_update.side_effect = ClientError(
+                {
+                    "Error": {
+                        "Code": "ConditionalCheckFailedException",
+                        "Message": "Condition check failed",
+                    }
+                },
+                "UpdateItem",
+            )
 
-                with caplog.at_level(logging.WARNING, logger="handler"):
-                    response_result = lambda_handler(event, None)
+            with caplog.at_level(logging.WARNING, logger="handler"):
+                response_result = lambda_handler(event, None)
 
         assert response_result["statusCode"] == 409
         body = json.loads(response_result["body"])
@@ -1489,9 +1505,8 @@ class TestLambdaHandlerExceptions:
                 "UPLOAD_BUCKET_NAME": BUCKET_NAME,
                 "PAINT_QUEUE_URL": queue_url,
             },
-        ):
-            with patch("handler.list_uploaded_images", side_effect=_concurrent_start):
-                response = lambda_handler(event, None)
+        ), patch("handler.list_uploaded_images", side_effect=_concurrent_start):
+            response = lambda_handler(event, None)
 
         assert response["statusCode"] == 409
         item = dynamodb.get_item(TableName=TABLE_NAME, Key={"jobId": {"S": JOB_ID}})["Item"]
@@ -1535,10 +1550,10 @@ class TestLambdaHandler:
                 "jobStatus": {"S": "UPLOADED"},
                 "userId": {"S": USER_ID},
                 "createdAt": {
-                    "S": datetime.datetime.now(datetime.timezone.utc).isoformat()
+                    "S": datetime.datetime.now(datetime.UTC).isoformat()
                 },
                 "updatedAt": {
-                    "S": datetime.datetime.now(datetime.timezone.utc).isoformat()
+                    "S": datetime.datetime.now(datetime.UTC).isoformat()
                 },
             },
         )
@@ -1605,10 +1620,10 @@ class TestLambdaHandler:
                 "jobStatus": {"S": "IN_PROGRESS"},
                 "userId": {"S": USER_ID},
                 "createdAt": {
-                    "S": datetime.datetime.now(datetime.timezone.utc).isoformat()
+                    "S": datetime.datetime.now(datetime.UTC).isoformat()
                 },
                 "updatedAt": {
-                    "S": datetime.datetime.now(datetime.timezone.utc).isoformat()
+                    "S": datetime.datetime.now(datetime.UTC).isoformat()
                 },
             },
         )
@@ -1651,10 +1666,10 @@ class TestLambdaHandler:
                 "jobStatus": {"S": "UPLOADED"},
                 "userId": {"S": USER_ID},
                 "createdAt": {
-                    "S": datetime.datetime.now(datetime.timezone.utc).isoformat()
+                    "S": datetime.datetime.now(datetime.UTC).isoformat()
                 },
                 "updatedAt": {
-                    "S": datetime.datetime.now(datetime.timezone.utc).isoformat()
+                    "S": datetime.datetime.now(datetime.UTC).isoformat()
                 },
             },
         )
@@ -1821,9 +1836,11 @@ class TestLambdaHandlerAuthorization:
         _, queue_url = _arrange_job_in_aws(image_count=2)
         event = with_rest_claims({"pathParameters": {"jobId": JOB_ID}})
 
-        with patch.dict(os.environ, _env_for_queue(queue_url)):
-            with caplog.at_level(logging.INFO, logger="handler"):
-                result = lambda_handler(event, None)
+        with (
+            patch.dict(os.environ, _env_for_queue(queue_url)),
+            caplog.at_level(logging.INFO, logger="handler"),
+        ):
+            result = lambda_handler(event, None)
 
         assert result["statusCode"] == 422
         assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
