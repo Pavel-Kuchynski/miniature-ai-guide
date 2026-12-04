@@ -333,17 +333,21 @@ class TestInvokeBedrock:
         """A malformed reply is a processing failure (ValueError), never a config KeyError."""
         client = MagicMock()
         client.converse.return_value = reply
-        with patch("handler._get_bedrock_client", return_value=client):
-            with pytest.raises(ValueError, match="no output message content"):
-                invoke_bedrock(FAKE_IMAGE, FAKE_PROMPT)
+        with (
+            patch("handler._get_bedrock_client", return_value=client),
+            pytest.raises(ValueError, match="no output message content"),
+        ):
+            invoke_bedrock(FAKE_IMAGE, FAKE_PROMPT)
 
     def test_client_error_propagates(self, env_vars: dict) -> None:
         """A Bedrock ClientError should propagate unchanged."""
         client = MagicMock()
         client.converse.side_effect = _client_error("ThrottlingException")
-        with patch("handler._get_bedrock_client", return_value=client):
-            with pytest.raises(ClientError):
-                invoke_bedrock(FAKE_IMAGE, FAKE_PROMPT)
+        with (
+            patch("handler._get_bedrock_client", return_value=client),
+            pytest.raises(ClientError),
+        ):
+            invoke_bedrock(FAKE_IMAGE, FAKE_PROMPT)
 
     def test_uses_defaults_when_optional_env_missing(
         self, monkeypatch: pytest.MonkeyPatch
@@ -1045,16 +1049,17 @@ class TestLambdaHandler:
     ) -> None:
         """A missing JOBS_TABLE_NAME should propagate KeyError and never write a status."""
         monkeypatch.delenv("JOBS_TABLE_NAME", raising=False)
-        with patch("handler.update_job_status") as mock_update:
-            with pytest.raises(KeyError):
-                lambda_handler(_sqs_event(JOB_ID), None)
+        with patch("handler.update_job_status") as mock_update, pytest.raises(KeyError):
+            lambda_handler(_sqs_event(JOB_ID), None)
         mock_update.assert_not_called()
 
     def test_status_read_client_error_propagates(self) -> None:
         """A DynamoDB ClientError from the initial status read should propagate to SQS."""
-        with patch("handler.get_job_status", side_effect=_client_error("Throttling")):
-            with pytest.raises(ClientError):
-                lambda_handler(_sqs_event(JOB_ID), None)
+        with (
+            patch("handler.get_job_status", side_effect=_client_error("Throttling")),
+            pytest.raises(ClientError),
+        ):
+            lambda_handler(_sqs_event(JOB_ID), None)
 
 
 class TestEndToEndUnderMoto:

@@ -3,19 +3,24 @@
 import json
 import os
 import uuid
-from typing import Any, Dict, List
+from typing import Any
 
 import boto3
 from botocore.exceptions import ClientError, ParamValidationError
 
-from event_parser import extract_job_id, parse_event, parse_expires_in, sanitize_file_name
+from event_parser import (
+    extract_job_id,
+    parse_event,
+    parse_expires_in,
+    sanitize_file_name,
+)
 from logging_config import StructuredLoggerAdapter, configure_logger
 
 logger = configure_logger(__name__)
 s3_client = boto3.client("s3")  # type: ignore[arg-type]
 
 
-def _response(status_code: int, body: Dict[str, Any]) -> Dict[str, Any]:
+def _response(status_code: int, body: dict[str, Any]) -> dict[str, Any]:
     """Build an API-Gateway-style JSON response with CORS headers."""
     return {
         "statusCode": status_code,
@@ -35,14 +40,14 @@ UPLOAD_IMAGE_COUNT = 1
 def _generate_upload_urls(
     bucket_name: str,
     folder_id: str,
-    file_names: List[str],
-    content_types: List[str],
+    file_names: list[str],
+    content_types: list[str],
     expires_in: int,
     log: StructuredLoggerAdapter,
-) -> Dict[str, Any]:
+) -> dict[str, Any]:
     """Generate a pre-signed S3 PUT URL for the single image under the given folder."""
     base_prefix = f"uploads/{folder_id}"
-    upload_items: List[Dict[str, str]] = []
+    upload_items: list[dict[str, str]] = []
 
     for index in range(UPLOAD_IMAGE_COUNT):
         file_name = file_names[index] if index < len(file_names) else f"file_{index + 1}.bin"
@@ -84,7 +89,7 @@ def _generate_upload_urls(
         "expiresIn": expires_in,
     }
 
-def lambda_handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
+def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     """Create one pre-signed PUT URL in a UUID-based folder."""
     del context
 

@@ -8,7 +8,8 @@ validation (canonical UUID), the `list_uploaded_images` S3 presence check, the o
 import base64
 import datetime
 import json
-from typing import Any, Dict, Iterator
+from collections.abc import Iterator
+from typing import Any, ClassVar
 from unittest.mock import patch
 
 import boto3
@@ -32,7 +33,7 @@ USER_ID = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
 OTHER_USER_ID = "ffffffff-1111-4222-8333-444444444444"
 
 
-def with_rest_claims(event: Dict[str, Any], user_id: str = USER_ID) -> Dict[str, Any]:
+def with_rest_claims(event: dict[str, Any], user_id: str = USER_ID) -> dict[str, Any]:
     """Return a copy of `event` as a REST API Cognito authorizer would deliver it.
 
     Args:
@@ -45,7 +46,7 @@ def with_rest_claims(event: Dict[str, Any], user_id: str = USER_ID) -> Dict[str,
     return {**event, "requestContext": {"authorizer": {"claims": {"sub": user_id}}}}
 
 
-def with_jwt_claims(event: Dict[str, Any], user_id: str = USER_ID) -> Dict[str, Any]:
+def with_jwt_claims(event: dict[str, Any], user_id: str = USER_ID) -> dict[str, Any]:
     """Return a copy of `event` as an HTTP API JWT authorizer would deliver it.
 
     Args:
@@ -451,7 +452,7 @@ class TestListUploadedImages:
 class TestPutJobItem:
     """Tests for the `put_job_item` DynamoDB write helper."""
 
-    IMAGE_URLS = [f"s3://{BUCKET_NAME}/uploads/{JOB_ID}/a.png"]
+    IMAGE_URLS: ClassVar[list[str]] = [f"s3://{BUCKET_NAME}/uploads/{JOB_ID}/a.png"]
 
     @pytest.fixture(autouse=True)
     def _mocked_table(self, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
@@ -469,7 +470,7 @@ class TestPutJobItem:
             self.dynamodb_client = dynamodb_client
             yield
 
-    def _get_raw_item(self, job_id: str) -> Dict[str, Any]:
+    def _get_raw_item(self, job_id: str) -> dict[str, Any]:
         """Fetch the raw (low-level, typed-attribute) item for a job id."""
         response = self.dynamodb_client.get_item(
             TableName=TABLE_NAME, Key={"jobId": {"S": job_id}}
@@ -728,7 +729,7 @@ class TestLambdaHandler:
             assert "race condition" in body["message"]
 
     @staticmethod
-    def _get_job_item(job_id: str = JOB_ID) -> Dict[str, Any]:
+    def _get_job_item(job_id: str = JOB_ID) -> dict[str, Any]:
         """Return the raw stored job item, or an empty dict when none exists."""
         dynamodb_client = boto3.client("dynamodb", region_name="us-east-1")
         response = dynamodb_client.get_item(TableName=TABLE_NAME, Key={"jobId": {"S": job_id}})

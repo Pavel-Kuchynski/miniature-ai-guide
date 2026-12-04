@@ -13,13 +13,13 @@ import functools
 import json
 import os
 import uuid
-from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
+from typing import TYPE_CHECKING, Any
 
 import boto3
 from botocore.exceptions import BotoCoreError, ClientError
 
 from job_status import JobStatus
-from logging_config import configure_logger, StructuredLoggerAdapter
+from logging_config import StructuredLoggerAdapter, configure_logger
 
 if TYPE_CHECKING:
     from mypy_boto3_dynamodb import DynamoDBClient
@@ -35,7 +35,7 @@ CONDITIONAL_CHECK_FAILED = "ConditionalCheckFailedException"
 JSON_HEADERS = {"Content-Type": "application/json"}
 
 
-@functools.lru_cache(maxsize=None)
+@functools.cache
 def _get_client(service_name: str) -> Any:
     """Return a boto3 client for a service, creating it at most once per execution context.
 
@@ -51,36 +51,36 @@ def _get_client(service_name: str) -> Any:
     return boto3.client(service_name)
 
 
-def _json_response(status_code: int, body: Dict[str, Any]) -> Dict[str, Any]:
+def _json_response(status_code: int, body: dict[str, Any]) -> dict[str, Any]:
     """Build an API-Gateway-style response with a JSON-encoded body."""
     return {"statusCode": status_code, "headers": dict(JSON_HEADERS), "body": json.dumps(body)}
 
 
-def _invalid_request_response(message: str) -> Dict[str, Any]:
+def _invalid_request_response(message: str) -> dict[str, Any]:
     """Build the standard `400 InvalidRequest` API-Gateway-style error response."""
     return _json_response(400, {"error": "InvalidRequest", "message": message})
 
 
-def _unauthorized_response() -> Dict[str, Any]:
+def _unauthorized_response() -> dict[str, Any]:
     """Build the standard `401 Unauthorized` API-Gateway-style error response."""
     return _json_response(
         401, {"error": "Unauthorized", "message": "Authentication is required."}
     )
 
 
-def _not_found_response(message: str) -> Dict[str, Any]:
+def _not_found_response(message: str) -> dict[str, Any]:
     """Build the standard `404 NotFound` API-Gateway-style error response."""
     return _json_response(404, {"error": "NotFound", "message": message})
 
 
-def _conflict_response() -> Dict[str, Any]:
+def _conflict_response() -> dict[str, Any]:
     """Build the `409 Conflict` response for a job that is no longer `UPLOADED`."""
     return _json_response(
         409, {"error": "Conflict", "message": "jobId is already in progress or completed"}
     )
 
 
-def _unprocessable_entity_response(job_id: str, image_count: int) -> Dict[str, Any]:
+def _unprocessable_entity_response(job_id: str, image_count: int) -> dict[str, Any]:
     """Build the `422 InvalidImageCount` response, echoing the image count actually found."""
     return _json_response(
         422,
@@ -92,7 +92,7 @@ def _unprocessable_entity_response(job_id: str, image_count: int) -> Dict[str, A
     )
 
 
-def _internal_error_response(message: str) -> Dict[str, Any]:
+def _internal_error_response(message: str) -> dict[str, Any]:
     """Build the standard `500 InternalError` response.
 
     `message` must be a fixed, client-safe text: never an exception message or a resource
@@ -101,18 +101,18 @@ def _internal_error_response(message: str) -> Dict[str, Any]:
     return _json_response(500, {"error": "InternalError", "message": message})
 
 
-def _success_response(job_id: str) -> Dict[str, Any]:
+def _success_response(job_id: str) -> dict[str, Any]:
     """Build the `200` response confirming the job is now `IN_PROGRESS`."""
     return _json_response(200, {"jobId": job_id, "jobStatus": JobStatus.IN_PROGRESS.value})
 
 
-def _child_mapping(parent: Any, key: str) -> Dict[str, Any]:
+def _child_mapping(parent: Any, key: str) -> dict[str, Any]:
     """Return `parent[key]` when `parent` is a dict and that value is a dict, else `{}`."""
     value = parent.get(key) if isinstance(parent, dict) else None
     return value if isinstance(value, dict) else {}
 
 
-def get_caller_user_id(event: Dict[str, Any]) -> str | None:
+def get_caller_user_id(event: dict[str, Any]) -> str | None:
     """Return the authenticated caller's Cognito `sub`, or `None` when it is unavailable.
 
     The `sub` is the job owner identity. A REST API Cognito authorizer exposes the claims at
@@ -159,7 +159,7 @@ def _is_canonical_uuid(value: str) -> bool:
         return False
 
 
-def parse_job_id(event: Dict[str, Any]) -> Tuple[Optional[str], Optional[Dict[str, Any]]]:
+def parse_job_id(event: dict[str, Any]) -> tuple[str | None, dict[str, Any] | None]:
     """Parse and validate `jobId` from the URL path parameters.
 
     Args:
@@ -185,7 +185,7 @@ def parse_job_id(event: Dict[str, Any]) -> Tuple[Optional[str], Optional[Dict[st
     return job_id, None
 
 
-def parse_instruction(event: Dict[str, Any]) -> Tuple[Optional[str], Optional[Dict[str, Any]]]:
+def parse_instruction(event: dict[str, Any]) -> tuple[str | None, dict[str, Any] | None]:
     """Parse the optional `instruction` field from the JSON request body.
 
     Args:
@@ -219,7 +219,7 @@ def parse_instruction(event: Dict[str, Any]) -> Tuple[Optional[str], Optional[Di
     return (instruction.strip() or None), None
 
 
-def list_uploaded_images(job_id: str) -> List[str]:
+def list_uploaded_images(job_id: str) -> list[str]:
     """List a job's uploaded reference images in S3.
 
     Lists all objects under the `uploads/<job_id>/` prefix in the `UPLOAD_BUCKET_NAME`
@@ -248,10 +248,10 @@ def list_uploaded_images(job_id: str) -> List[str]:
 
     logger.info("Listing uploaded images in bucket=%r", bucket_name, extra=log_extra)
 
-    s3_client: "S3Client" = _get_client("s3")
+    s3_client: S3Client = _get_client("s3")
     paginator = s3_client.get_paginator("list_objects_v2")
 
-    keys: List[str] = []
+    keys: list[str] = []
     for page in paginator.paginate(Bucket=bucket_name, Prefix=prefix):
         for obj in page.get("Contents", []):
             key = obj["Key"]
@@ -283,7 +283,7 @@ def trigger_guide_creation(job_id: str) -> None:
         KeyError: If `PAINT_QUEUE_URL` environment variable is not set.
     """
     queue_url = os.environ["PAINT_QUEUE_URL"]
-    sqs_client: "SQSClient" = _get_client("sqs")
+    sqs_client: SQSClient = _get_client("sqs")
 
     sqs_client.send_message(QueueUrl=queue_url, MessageBody=json.dumps({"jobId": job_id}))
 
@@ -315,7 +315,7 @@ def get_owned_job_status(job_id: str, user_id: str) -> str | None:
         KeyError: If `JOBS_TABLE_NAME` environment variable is not set.
     """
     table_name = os.environ["JOBS_TABLE_NAME"]
-    dynamodb_client: "DynamoDBClient" = _get_client("dynamodb")
+    dynamodb_client: DynamoDBClient = _get_client("dynamodb")
 
     response = dynamodb_client.get_item(
         TableName=table_name,
@@ -332,7 +332,7 @@ def get_owned_job_status(job_id: str, user_id: str) -> str | None:
     return item.get("jobStatus", {}).get("S")
 
 
-def update_job_item(job_id: str, user_id: str, instruction: Optional[str] = None) -> None:
+def update_job_item(job_id: str, user_id: str, instruction: str | None = None) -> None:
     """Move a job from `UPLOADED` to `IN_PROGRESS` in DynamoDB, for its owner only.
 
     The write is conditional on `jobStatus = UPLOADED` and `userId = user_id`, so it fails
@@ -354,12 +354,12 @@ def update_job_item(job_id: str, user_id: str, instruction: Optional[str] = None
         KeyError: If `JOBS_TABLE_NAME` environment variable is not set.
     """
     table_name = os.environ["JOBS_TABLE_NAME"]
-    dynamodb_client: "DynamoDBClient" = _get_client("dynamodb")
+    dynamodb_client: DynamoDBClient = _get_client("dynamodb")
 
     update_expression = "SET jobStatus = :status, updatedAt = :now"
     expression_values = {
         ":status": {"S": JobStatus.IN_PROGRESS.value},
-        ":now": {"S": datetime.datetime.now(datetime.timezone.utc).isoformat()},
+        ":now": {"S": datetime.datetime.now(datetime.UTC).isoformat()},
         ":expected": {"S": JobStatus.UPLOADED.value},
         ":uid": {"S": user_id},
     }
@@ -376,7 +376,7 @@ def update_job_item(job_id: str, user_id: str, instruction: Optional[str] = None
     )
 
 
-def revert_job_item(job_id: str, instruction: Optional[str] = None) -> None:
+def revert_job_item(job_id: str, instruction: str | None = None) -> None:
     """Move a job back from `IN_PROGRESS` to `UPLOADED` after the paint message failed.
 
     Undoes `update_job_item` so the client can retry instead of getting `409` forever. The
@@ -396,7 +396,7 @@ def revert_job_item(job_id: str, instruction: Optional[str] = None) -> None:
         KeyError: If `JOBS_TABLE_NAME` environment variable is not set.
     """
     table_name = os.environ["JOBS_TABLE_NAME"]
-    dynamodb_client: "DynamoDBClient" = _get_client("dynamodb")
+    dynamodb_client: DynamoDBClient = _get_client("dynamodb")
 
     update_expression = "SET jobStatus = :status, updatedAt = :now"
     if instruction:
@@ -409,13 +409,13 @@ def revert_job_item(job_id: str, instruction: Optional[str] = None) -> None:
         ConditionExpression="jobStatus = :expected",
         ExpressionAttributeValues={
             ":status": {"S": JobStatus.UPLOADED.value},
-            ":now": {"S": datetime.datetime.now(datetime.timezone.utc).isoformat()},
+            ":now": {"S": datetime.datetime.now(datetime.UTC).isoformat()},
             ":expected": {"S": JobStatus.IN_PROGRESS.value},
         },
     )
 
 
-def _release_job(job_id: str, instruction: Optional[str], log: StructuredLoggerAdapter) -> None:
+def _release_job(job_id: str, instruction: str | None, log: StructuredLoggerAdapter) -> None:
     """Revert a job to `UPLOADED` after a failed trigger, logging instead of raising.
 
     Never raises: it runs on a path that already returns `500`, and a revert failure must
@@ -457,7 +457,7 @@ def _release_job(job_id: str, instruction: Optional[str], log: StructuredLoggerA
     log.info("Reverted job to UPLOADED so it can be retried", extra={"stage": "revert_status"})
 
 
-def lambda_handler(event: Dict[str, Any], context: Any) -> Dict[str, Any]:
+def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     """Start guide creation for an uploaded job owned by the authenticated caller.
 
     Each step's `ClientError` or `BotoCoreError` (AWS or transport failure) and `KeyError`

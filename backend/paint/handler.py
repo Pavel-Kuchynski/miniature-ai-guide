@@ -25,7 +25,7 @@ import os
 import time
 import urllib.error
 import urllib.request
-from typing import TYPE_CHECKING, Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any
 
 import boto3
 from botocore.exceptions import BotoCoreError, ClientError
@@ -35,7 +35,7 @@ from PIL import Image, ImageOps
 from job_not_found_error import JobNotFoundError
 from job_record import JobRecord
 from job_status import JobStatus
-from logging_config import UNKNOWN, configure_logger, StructuredLoggerAdapter
+from logging_config import UNKNOWN, StructuredLoggerAdapter, configure_logger
 
 if TYPE_CHECKING:
     from mypy_boto3_s3 import S3Client
@@ -68,7 +68,7 @@ OPENAI_API_KEY_CACHE_TTL_SECONDS = 300
 UPLOAD_TIMEOUT_SECONDS = 60.0
 
 
-@functools.lru_cache(maxsize=None)
+@functools.cache
 def _get_client(service_name: str) -> Any:
     """Return a boto3 client for a service, creating it at most once per execution context.
 
@@ -84,7 +84,7 @@ def _get_client(service_name: str) -> Any:
     return boto3.client(service_name)
 
 
-def parse_job_id(event: Dict[str, Any]) -> Optional[str]:
+def parse_job_id(event: dict[str, Any]) -> str | None:
     """Parse and validate `jobId` from the first SQS record.
 
     Args:
@@ -141,7 +141,7 @@ def download_reference_image(job_id: str) -> bytes:
     s3_client: S3Client = _get_client("s3")
 
     paginator = s3_client.get_paginator("list_objects_v2")
-    keys: List[str] = []
+    keys: list[str] = []
     for page in paginator.paginate(Bucket=bucket_name, Prefix=prefix):
         for obj in page.get("Contents", []):
             key = obj["Key"]
@@ -307,8 +307,8 @@ def _build_openai_client(api_key: str) -> OpenAI:
 
 
 def _request_painted_images(
-    client: OpenAI, model: str, png_images: List[bytes], prompt: str
-) -> List[bytes]:
+    client: OpenAI, model: str, png_images: list[bytes], prompt: str
+) -> list[bytes]:
     """Send one `images.edit` request and return the decoded generated images.
 
     The reference images are wrapped in fresh `BytesIO` objects on every call. The SDK reads
@@ -344,7 +344,7 @@ def _request_painted_images(
     return [base64.b64decode(item.b64_json) for item in response.data]
 
 
-def generate_painted_images(images: List[bytes], prompt: str) -> List[bytes]:
+def generate_painted_images(images: list[bytes], prompt: str) -> list[bytes]:
     """Call OpenAI to generate painted images from reference images and a text prompt.
 
     Calls the OpenAI images edit endpoint with the model named by the `OPENAI_MODEL`
@@ -448,7 +448,7 @@ def _upload_image_via_presigned_url(presigned_url: str, image_data: bytes) -> No
         pass
 
 
-def upload_painted_images(job_id: str, images: List[bytes]) -> None:
+def upload_painted_images(job_id: str, images: list[bytes]) -> None:
     """Upload generated painted images to the paint S3 bucket via presigned PUT URLs.
 
     For each image, generates a presigned PUT URL and uploads the image bytes.
@@ -540,7 +540,7 @@ def update_job_status(
         ConditionExpression="jobStatus = :expected",
         ExpressionAttributeValues={
             ":status": {"S": status.value},
-            ":now": {"S": datetime.datetime.now(datetime.timezone.utc).isoformat()},
+            ":now": {"S": datetime.datetime.now(datetime.UTC).isoformat()},
             ":expected": {"S": expected_status.value},
         },
     )
@@ -584,7 +584,7 @@ def get_job(job_id: str) -> JobRecord:
     return JobRecord(status=status, instruction=instruction)
 
 
-def build_prompt(prompt: str, instruction: Optional[str]) -> str:
+def build_prompt(prompt: str, instruction: str | None) -> str:
     """Prepend the user instruction to the base prompt, if there is one.
 
     Args:
@@ -674,10 +674,9 @@ def _report_failure(job_id: str, exc: Exception) -> None:
     reason = f"Painting failed: {type(exc).__name__}"
     try:
         notify_result_failure(job_id, reason)
-    except (ClientError, BotoCoreError, KeyError) as notify_exc:
+    except (ClientError, BotoCoreError, KeyError):
         logger.exception(
-            "Failed to send failure notification to result queue: %s",
-            notify_exc,
+            "Failed to send failure notification to result queue",
             extra={"jobId": job_id, "stage": "notify_result_error"},
         )
 
@@ -697,10 +696,9 @@ def _report_image_ready(job_id: str, log: StructuredLoggerAdapter) -> None:
     """
     try:
         notify_result_image_ready(job_id)
-    except (ClientError, BotoCoreError, KeyError) as exc:
+    except (ClientError, BotoCoreError, KeyError):
         log.exception(
-            "Failed to send image-ready notification to result queue: %s",
-            exc,
+            "Failed to send image-ready notification to result queue",
             extra={"stage": "notify_image_ready_error"},
         )
 
@@ -721,7 +719,7 @@ def _is_permanent_sqs_error(exc: Exception) -> bool:
     )
 
 
-def _paint_reference_image(job_id: str, instruction: Optional[str]) -> List[bytes]:
+def _paint_reference_image(job_id: str, instruction: str | None) -> list[bytes]:
     """Download the reference image, build its prompt, and generate painted images.
 
     Args:
@@ -766,10 +764,9 @@ def _mark_failed(job_id: str, expected_status: JobStatus = JobStatus.IN_PROGRESS
     """
     try:
         update_job_status(job_id, JobStatus.FAILED, expected_status)
-    except ClientError as exc:
+    except ClientError:
         logger.exception(
-            "Failed to update job status to FAILED: %s",
-            exc,
+            "Failed to update job status to FAILED",
             extra={"jobId": job_id, "stage": "update_status_failed_error"},
         )
 
@@ -799,8 +796,7 @@ def _send_guide_creation(job_id: str, log: StructuredLoggerAdapter) -> bool:
         notify_guide_creation(job_id)
     except (ClientError, BotoCoreError) as exc:
         log.exception(
-            "Failed to send guide creation notification: %s",
-            exc,
+            "Failed to send guide creation notification",
             extra={"stage": "notify_error"},
         )
         if not _is_permanent_sqs_error(exc):
@@ -811,7 +807,7 @@ def _send_guide_creation(job_id: str, log: StructuredLoggerAdapter) -> bool:
     return True
 
 
-def lambda_handler(event: Dict[str, Any], context: Any) -> None:
+def lambda_handler(event: dict[str, Any], context: Any) -> None:
     """Orchestrate paint job: paint, upload, mark PAINTED, notify guide creation and result.
 
     Triggered by SQS. Parses jobId from the SQS message body and reads the job with `get_job`.
@@ -868,7 +864,7 @@ def lambda_handler(event: Dict[str, Any], context: Any) -> None:
     try:
         job = get_job(job_id)
     except JobNotFoundError as exc:
-        log.exception("Job not found: %s", exc, extra={"stage": "get_job_status"})
+        log.exception("Job not found", extra={"stage": "get_job_status"})
         raise ValueError(f"Job {job_id} not found") from exc
 
     if job.status == JobStatus.PAINTED:
@@ -903,7 +899,7 @@ def lambda_handler(event: Dict[str, Any], context: Any) -> None:
         except KeyError:
             raise
         except Exception as exc:
-            log.exception("Failed to paint images: %s", exc, extra={"stage": "paint_error"})
+            log.exception("Failed to paint images", extra={"stage": "paint_error"})
             _mark_failed(job_id)
             _report_failure(job_id, exc)
             return

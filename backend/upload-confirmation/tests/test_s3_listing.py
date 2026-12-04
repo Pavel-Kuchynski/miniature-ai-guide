@@ -5,7 +5,7 @@ prefix, excludes zero-byte markers, handles pagination, and propagates
 S3 errors unchanged.
 """
 
-from typing import Iterator
+from collections.abc import Iterator
 
 import boto3
 import pytest

@@ -1,7 +1,6 @@
 """Subset of a job item needed by the paint flow."""
 
 from dataclasses import dataclass
-from typing import Optional
 
 from job_status import JobStatus
 
@@ -16,4 +15,4 @@ class JobRecord:
     """
 
     status: JobStatus
-    instruction: Optional[str]
+    instruction: str | None

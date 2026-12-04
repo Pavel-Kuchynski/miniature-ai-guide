@@ -193,7 +193,7 @@ class TestSanitizeFileName:
         long_name = "a" * 300 + ".png"
         result = sanitize_file_name(long_name, 0)
         assert len(result) == 255
-        assert result.endswith(".png") or result.endswith("a")
+        assert result.endswith((".png", "a"))
 
     def test_truncation_preserves_start_of_name(self) -> None:
         """Truncation keeps the start of the filename."""
@@ -532,7 +532,7 @@ class TestParseEvent:
                 "fileNames": "file1.png,file2.png",
             }
         }
-        names, types = parse_event(event)
+        names, _types = parse_event(event)
         assert names == ["file1.png", "file2.png"]
 
     def test_parses_singular_file_name_from_query_string(self) -> None:
@@ -542,7 +542,7 @@ class TestParseEvent:
                 "fileName": "single.png",
             }
         }
-        names, types = parse_event(event)
+        names, _types = parse_event(event)
         assert names == ["single.png"]
 
     def test_plural_takes_precedence_over_singular_in_query(self) -> None:
@@ -553,7 +553,7 @@ class TestParseEvent:
                 "fileName": "singular.png",
             }
         }
-        names, types = parse_event(event)
+        names, _types = parse_event(event)
         assert names == ["plural.png"]
 
     def test_query_file_names_as_list(self) -> None:
@@ -563,7 +563,7 @@ class TestParseEvent:
                 "fileNames": ["file1.png", "file2.png"],
             }
         }
-        names, types = parse_event(event)
+        names, _types = parse_event(event)
         assert names == ["file1.png", "file2.png"]
 
     # Query string content types cases
@@ -574,7 +574,7 @@ class TestParseEvent:
                 "contentTypes": "image/png,image/jpeg",
             }
         }
-        names, types = parse_event(event)
+        _names, types = parse_event(event)
         assert types == ["image/png", "image/jpeg"]
 
     def test_parses_singular_content_type_from_query_string(self) -> None:
@@ -584,7 +584,7 @@ class TestParseEvent:
                 "contentType": "image/png",
             }
         }
-        names, types = parse_event(event)
+        _names, types = parse_event(event)
         assert types == ["image/png"]
 
     def test_plural_content_type_takes_precedence(self) -> None:
@@ -595,7 +595,7 @@ class TestParseEvent:
                 "contentType": "image/png",
             }
         }
-        names, types = parse_event(event)
+        _names, types = parse_event(event)
         assert types == ["image/jpeg"]
 
     # JSON body cases
@@ -606,7 +606,7 @@ class TestParseEvent:
                 "fileNames": ["body1.png", "body2.png"],
             }),
         }
-        names, types = parse_event(event)
+        names, _types = parse_event(event)
         assert names == ["body1.png", "body2.png"]
 
     def test_parses_singular_file_name_from_json_body(self) -> None:
@@ -616,7 +616,7 @@ class TestParseEvent:
                 "fileName": "body.png",
             }),
         }
-        names, types = parse_event(event)
+        names, _types = parse_event(event)
         assert names == ["body.png"]
 
     def test_parses_content_types_from_json_body(self) -> None:
@@ -626,7 +626,7 @@ class TestParseEvent:
                 "contentTypes": ["image/png", "image/jpeg"],
             }),
         }
-        names, types = parse_event(event)
+        _names, types = parse_event(event)
         assert types == ["image/png", "image/jpeg"]
 
     def test_parses_singular_content_type_from_json_body(self) -> None:
@@ -636,7 +636,7 @@ class TestParseEvent:
                 "contentType": "image/png",
             }),
         }
-        names, types = parse_event(event)
+        _names, types = parse_event(event)
         assert types == ["image/png"]
 
     # Precedence: body over query
@@ -646,7 +646,7 @@ class TestParseEvent:
             "queryStringParameters": {"fileNames": "query.png"},
             "body": json.dumps({"fileNames": ["body.png"]}),
         }
-        names, types = parse_event(event)
+        names, _types = parse_event(event)
         assert names == ["body.png"]
 
     def test_body_content_types_override_query_content_types(self) -> None:
@@ -655,7 +655,7 @@ class TestParseEvent:
             "queryStringParameters": {"contentTypes": "image/png"},
             "body": json.dumps({"contentTypes": ["image/jpeg"]}),
         }
-        names, types = parse_event(event)
+        _names, types = parse_event(event)
         assert types == ["image/jpeg"]
 
     def test_body_singular_overrides_query_plural(self) -> None:
@@ -664,7 +664,7 @@ class TestParseEvent:
             "queryStringParameters": {"fileNames": "query1.png,query2.png"},
             "body": json.dumps({"fileName": "body.png"}),
         }
-        names, types = parse_event(event)
+        names, _types = parse_event(event)
         assert names == ["body.png"]
 
     def test_empty_body_values_dont_override_query(self) -> None:
@@ -673,7 +673,7 @@ class TestParseEvent:
             "queryStringParameters": {"fileNames": "query.png"},
             "body": json.dumps({"fileNames": []}),
         }
-        names, types = parse_event(event)
+        names, _types = parse_event(event)
         assert names == ["query.png"]
 
     def test_body_only_overrides_file_names_not_content_types(self) -> None:
@@ -696,7 +696,7 @@ class TestParseEvent:
             "queryStringParameters": {"fileName": "fallback.png"},
             "body": "{not valid json",
         }
-        names, types = parse_event(event)
+        names, _types = parse_event(event)
         assert names == ["fallback.png"]
 
     def test_invalid_json_body_uses_query_params(self) -> None:
@@ -718,7 +718,7 @@ class TestParseEvent:
             "queryStringParameters": {"fileName": "fallback.png"},
             "body": json.dumps(["array", "not", "dict"]),
         }
-        names, types = parse_event(event)
+        names, _types = parse_event(event)
         assert names == ["fallback.png"]
 
     # Base64 encoding
@@ -730,7 +730,7 @@ class TestParseEvent:
             "body": encoded,
             "isBase64Encoded": True,
         }
-        names, types = parse_event(event)
+        names, _types = parse_event(event)
         assert names == ["decoded.png"]
 
     def test_invalid_base64_falls_back_to_query(self) -> None:
@@ -740,7 +740,7 @@ class TestParseEvent:
             "isBase64Encoded": True,
             "queryStringParameters": {"fileName": "fallback.png"},
         }
-        names, types = parse_event(event)
+        names, _types = parse_event(event)
         assert names == ["fallback.png"]
 
     def test_invalid_utf8_in_base64_falls_back_to_query(self) -> None:
@@ -752,7 +752,7 @@ class TestParseEvent:
             "isBase64Encoded": True,
             "queryStringParameters": {"fileName": "fallback.png"},
         }
-        names, types = parse_event(event)
+        names, _types = parse_event(event)
         assert names == ["fallback.png"]
 
     def test_base64_false_treats_as_plain_text(self) -> None:
@@ -762,14 +762,14 @@ class TestParseEvent:
             "body": json_str,
             "isBase64Encoded": False,
         }
-        names, types = parse_event(event)
+        names, _types = parse_event(event)
         assert names == ["plain.png"]
 
     def test_no_is_base64_encoded_flag_treats_as_plain_text(self) -> None:
         """Missing isBase64Encoded treats body as plain text."""
         json_str = json.dumps({"fileNames": ["plain.png"]})
         event = {"body": json_str}
-        names, types = parse_event(event)
+        names, _types = parse_event(event)
         assert names == ["plain.png"]
 
     # Empty/missing cases
@@ -831,7 +831,7 @@ class TestParseEvent:
                 "fileName": "singular.png",
             }),
         }
-        names, types = parse_event(event)
+        names, _types = parse_event(event)
         assert names == ["plural.png"]
 
     def test_both_singular_and_plural_in_body_and_query(self) -> None:
@@ -846,7 +846,7 @@ class TestParseEvent:
                 "fileName": "body-singular.png",
             }),
         }
-        names, types = parse_event(event)
+        names, _types = parse_event(event)
         assert names == ["body-plural.png"]
 
     # Empty collections
@@ -856,7 +856,7 @@ class TestParseEvent:
             "queryStringParameters": {"fileNames": "query.png"},
             "body": json.dumps({"fileNames": []}),
         }
-        names, types = parse_event(event)
+        names, _types = parse_event(event)
         # Empty list is falsy, so it shouldn't override
         assert names == ["query.png"]
 

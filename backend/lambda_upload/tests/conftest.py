@@ -7,9 +7,9 @@ with unittest.mock.patch for S3 and DynamoDB interactions.
 import json
 import sys
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Dict
+from typing import Any
 
 import pytest
 
@@ -41,7 +41,7 @@ def sample_job_id() -> str:
 
 
 @pytest.fixture
-def sample_event() -> Dict[str, Any]:
+def sample_event() -> dict[str, Any]:
     """Generate a sample API Gateway Lambda event for presigned URL request.
 
     Returns a minimal valid event with file names and content types in JSON body.
@@ -57,7 +57,7 @@ def sample_event() -> Dict[str, Any]:
 
 
 @pytest.fixture
-def sample_upload_confirmation_event(sample_job_id: str) -> Dict[str, Any]:
+def sample_upload_confirmation_event(sample_job_id: str) -> dict[str, Any]:
     """Generate a sample API Gateway event for upload confirmation request.
 
     Returns an event with jobId for confirming uploaded images.
@@ -73,13 +73,13 @@ def sample_upload_confirmation_event(sample_job_id: str) -> Dict[str, Any]:
 
 
 @pytest.fixture
-def sample_job_record(sample_job_id: str) -> Dict[str, Any]:
+def sample_job_record(sample_job_id: str) -> dict[str, Any]:
     """Generate a sample DynamoDB job record.
 
     Returns a fully populated job item as it would be stored in DynamoDB,
     following the Data-Model.md §2.2 attribute schema.
     """
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     ttl_seconds = int(now.timestamp()) + (7 * 24 * 60 * 60)  # 7 days from now
 
     return {

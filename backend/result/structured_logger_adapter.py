@@ -1,7 +1,7 @@
 """Logger adapter that carries jobId and stage context."""
 
 import logging
-from typing import Any, Dict, Tuple
+from typing import Any
 
 
 class StructuredLoggerAdapter(logging.LoggerAdapter):
@@ -13,8 +13,8 @@ class StructuredLoggerAdapter(logging.LoggerAdapter):
     """
 
     def process(
-        self, msg: str, kwargs: Dict[str, Any]
-    ) -> Tuple[str, Dict[str, Any]]:
+        self, msg: str, kwargs: dict[str, Any]
+    ) -> tuple[str, dict[str, Any]]:
         """Merge the adapter's context into the record's extra fields.
 
         Args:

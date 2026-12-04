@@ -42,7 +42,7 @@ Frontend (S3 static hosting, Cognito login)
 | `backend/result/`           | SQS-triggered Lambda: on "PAINTED" presigns only the painted image and pushes it to the client's WebSocket; on "COMPLETED" enriches the colour list with the nearest Vallejo paints (`result_vallejo.json`), creates presigned URLs and pushes the result; on "FAILED" forwards the failure.|
 | `frontend/`                 | S3-hosted static web app (vanilla JavaScript + Vite) for user interaction: Cognito sign-in, upload one image, start generation, and view the painted image and Vallejo colour list. Includes auth, API client, S3 upload, WebSocket updates, and validation modules.|
 | `infra/`                    | Python AWS CDK app (`dev` stage, empty `FoundationStack` for now) with its own `requirements*.txt`, `tests/` and `README.md`. The AWS account side (bootstrap, deploy and diff roles) is set up by hand; see `infra/README.md`.|
-| `.github/workflows/`        | `run_unit_tests.yml` (PR test matrix over `backend/*/tests` plus frontend tests), one `deploy_*.yml` per Lambda, `deploy-frontend.yml`, and `infra_ci.yml` (PR gate for `infra/`: tests, `cdk synth`, `cdk diff`).|
+| `.github/workflows/`        | `run_unit_tests.yml` (PR test matrix over `backend/*/tests` plus frontend tests), one `deploy_*.yml` per Lambda, `deploy-frontend.yml`, `infra_ci.yml` (PR gate for `infra/`: tests, `cdk synth`, `cdk diff`), and `lint.yml` (PR gate: `ruff check` and `actionlint`).|
 | `docs/`                     | Architecture diagram (`Architecture design.drawio`), IAM roles/permissions, S3 CORS setup, and the OpenAI/Bedrock prompt files.|
 
 ## Repository layout
@@ -77,6 +77,15 @@ pytest
 pytest tests/test_handler.py
 pytest tests/test_handler.py::TestLambdaHandler::test_happy_path_paints_job
 ```
+
+#### Python lint
+
+Run from the repository root; the config is `ruff.toml` (CI: `lint.yml`, ruff version pinned there):
+```bash
+pip install ruff==0.17.6
+ruff check backend infra
+```
+
 ### Frontend
 
 Run from `frontend/`:
@@ -108,7 +117,7 @@ npm run format
 
 ### Infrastructure (CDK)
 
-Run from the repository root with a Python 3.12 virtual environment and Node 20 (see `infra/README.md`):
+Run from the repository root with a Python 3.12 virtual environment and Node 24 (see `infra/README.md`):
 ```bash
 # Install dependencies
 pip install -r infra/requirements-dev.txt
@@ -126,4 +135,4 @@ Do not run `cdk bootstrap`, `cdk deploy` or `cdk diff` without explicit approval
 
 - The project's Python interpreter is `.venv/Scripts/python.exe` (already configured in `.vscode/settings.json`).
 - Each backend Lambda module is self-contained with its own `requirements.txt` and `tests/` directory.
-- Frontend uses Node.js 18+ and npm; environment config goes in `.env.local` (git-ignored).
+- Frontend uses Node.js 24 and npm; environment config goes in `.env.local` (git-ignored).

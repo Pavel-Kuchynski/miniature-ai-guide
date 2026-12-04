@@ -66,7 +66,7 @@ they are not created as variables yet.
 
 ## Development
 
-Python 3.12 and Node.js 20 are what CI uses. Node is needed even for the Python tests, because
+Python 3.12 and Node.js 24 are what CI uses. Node is needed even for the Python tests, because
 `aws-cdk-lib` runs through jsii.
 
 ### Run the tests
@@ -104,7 +104,7 @@ or the workflow file, and on `workflow_dispatch`. Runs for the same ref cancel e
 
 | Job | What it does |
 |---|---|
-| `test-and-synth` | No AWS access and no OIDC token. Python 3.12, Node 20, installs `infra/requirements.txt` and `infra/requirements-dev.txt`, installs the pinned CLI, runs `pytest infra/tests` from the repository root and `cdk synth` in `infra/`. Both use dummy account and region values and no repository variables |
+| `test-and-synth` | No AWS access and no OIDC token. Python 3.12, Node 24, installs `infra/requirements.txt` and `infra/requirements-dev.txt`, installs the pinned CLI, runs `pytest infra/tests` from the repository root and `cdk synth` in `infra/`. Both use dummy account and region values and no repository variables |
 | `diff` | Runs after `test-and-synth`. Assumes the read-only role through OIDC and runs `cdk diff` |
 
 The first step of the `diff` job decides whether the later steps run, and prints a distinct notice
@@ -155,7 +155,7 @@ are created by hand, not by CDK, because CDK needs them before it can deploy any
    repository (OIDC), and it may only assume the bootstrap lookup role. A pull request run cannot
    satisfy the `main`-only trust of the deploy role, so the diff needs a separate role.
 
-The existing deploy role is not reused and not changed. See `docs/IAM-PERMISSIONS-AMD-ROLES.md` for
+The existing deploy role is not reused and not changed. See `docs/IAM-PERMISSIONS-AND-ROLES.md` for
 the role summary.
 
 ## Step 6 results
@@ -170,7 +170,7 @@ Checks behind the plan for later stories. They are recorded here with what was o
   `cdk synth` did not fail. The CLI printed an informational hint about feature flags that are not
   configured.
 - **Versions.** This was run locally on Python 3.13 and Node 24 (Windows). CI uses Python 3.12 and
-  Node 20. CI has not run this workflow yet, so the CI result is not proven until the first
+  Node 24. CI has not run this workflow yet, so the CI result is not proven until the first
   pull request run.
 - **`cdk import` supports the resource types this project uses.** `cdk import` relies on
   CloudFormation resource import, so a type must be in the

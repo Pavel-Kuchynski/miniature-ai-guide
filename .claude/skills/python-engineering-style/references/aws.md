@@ -169,7 +169,7 @@ sqs_client.send_message(
   reuse the client and tests can still reset it:
 
   ```python
-  @functools.lru_cache(maxsize=None)
+  @functools.cache
   def _get_client(service_name: str) -> Any:
       """Return a boto3 client, created at most once per execution context."""
       return boto3.client(service_name)
@@ -191,7 +191,7 @@ sqs_client.send_message(
   The secret name is optional configuration (env var with a documented default constant);
   the secret value is JSON with a named field.
 * Cache the value with an explicit TTL (`time.monotonic()` timestamp per secret name), not
-  `lru_cache`, so rotated or revoked keys are picked up without a cold start.
+  `functools.cache`, so rotated or revoked keys are picked up without a cold start.
 * Offer `force_refresh=True`. When the provider rejects the key (auth or permission error),
   re-read the secret, rebuild the client and retry **once**. Retry nothing else here.
 * A failed fetch raises before anything is stored, so errors are never cached.

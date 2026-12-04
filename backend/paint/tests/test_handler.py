@@ -142,8 +142,8 @@ def _put_job(
     item = {
         "jobId": {"S": JOB_ID},
         "jobStatus": {"S": status.value},
-        "createdAt": {"S": datetime.datetime.now(datetime.timezone.utc).isoformat()},
-        "updatedAt": {"S": datetime.datetime.now(datetime.timezone.utc).isoformat()},
+        "createdAt": {"S": datetime.datetime.now(datetime.UTC).isoformat()},
+        "updatedAt": {"S": datetime.datetime.now(datetime.UTC).isoformat()},
     }
     if instruction is not None:
         item["instruction"] = {"S": instruction}
@@ -298,15 +298,16 @@ class TestDownloadReferenceImage:
         s3 = boto3.client("s3")
         s3.create_bucket(Bucket=UPLOAD_BUCKET)
 
-        with patch.dict(os.environ, {"UPLOAD_BUCKET_NAME": UPLOAD_BUCKET}):
-            with pytest.raises(ValueError):
-                download_reference_image(JOB_ID)
+        with (
+            patch.dict(os.environ, {"UPLOAD_BUCKET_NAME": UPLOAD_BUCKET}),
+            pytest.raises(ValueError),
+        ):
+            download_reference_image(JOB_ID)
 
     def test_missing_bucket_env_var_raises_key_error(self) -> None:
         """Missing UPLOAD_BUCKET_NAME should raise KeyError."""
-        with patch.dict(os.environ, {}, clear=True):
-            with pytest.raises(KeyError):
-                download_reference_image(JOB_ID)
+        with patch.dict(os.environ, {}, clear=True), pytest.raises(KeyError):
+            download_reference_image(JOB_ID)
 
     def test_reuses_one_s3_client_across_calls(self) -> None:
         """Repeated downloads in one execution context should not build a new S3 client."""
@@ -345,9 +346,8 @@ class TestFetchPromptFromS3:
 
     def test_missing_bucket_env_var_raises_key_error(self) -> None:
         """Missing STATIC_BUCKET_NAME should raise KeyError."""
-        with patch.dict(os.environ, {}, clear=True):
-            with pytest.raises(KeyError):
-                fetch_prompt_from_s3()
+        with patch.dict(os.environ, {}, clear=True), pytest.raises(KeyError):
+            fetch_prompt_from_s3()
 
     @mock_aws
     def test_missing_prompt_file_raises_client_error(self) -> None:
@@ -355,9 +355,11 @@ class TestFetchPromptFromS3:
         s3 = boto3.client("s3")
         s3.create_bucket(Bucket=STATIC_BUCKET)
 
-        with patch.dict(os.environ, {"STATIC_BUCKET_NAME": STATIC_BUCKET}):
-            with pytest.raises(ClientError):
-                fetch_prompt_from_s3()
+        with (
+            patch.dict(os.environ, {"STATIC_BUCKET_NAME": STATIC_BUCKET}),
+            pytest.raises(ClientError),
+        ):
+            fetch_prompt_from_s3()
 
 
 class TestGetOpenaiApiKey:
@@ -541,13 +543,15 @@ class TestGeneratePaintedImages:
         """Should decode base64 images from the OpenAI response."""
         mock_response = _make_openai_response(REQUESTED_OUTPUT_COUNT)
 
-        with patch("handler._get_openai_api_key", return_value="test-key"):
-            with patch("handler.OpenAI") as mock_openai_class:
-                mock_client = MagicMock()
-                mock_openai_class.return_value = mock_client
-                mock_client.images.edit.return_value = mock_response
+        with (
+            patch("handler._get_openai_api_key", return_value="test-key"),
+            patch("handler.OpenAI") as mock_openai_class,
+        ):
+            mock_client = MagicMock()
+            mock_openai_class.return_value = mock_client
+            mock_client.images.edit.return_value = mock_response
 
-                result = generate_painted_images([_make_image_bytes(8, 8)], FAKE_PROMPT)
+            result = generate_painted_images([_make_image_bytes(8, 8)], FAKE_PROMPT)
 
         assert len(result) == REQUESTED_OUTPUT_COUNT
         assert all(img == FAKE_IMAGE for img in result)
@@ -556,13 +560,15 @@ class TestGeneratePaintedImages:
         """Should call OpenAI images.edit with correct model, n, and prompt."""
         mock_response = _make_openai_response(REQUESTED_OUTPUT_COUNT)
 
-        with patch("handler._get_openai_api_key", return_value="test-key"):
-            with patch("handler.OpenAI") as mock_openai_class:
-                mock_client = MagicMock()
-                mock_openai_class.return_value = mock_client
-                mock_client.images.edit.return_value = mock_response
+        with (
+            patch("handler._get_openai_api_key", return_value="test-key"),
+            patch("handler.OpenAI") as mock_openai_class,
+        ):
+            mock_client = MagicMock()
+            mock_openai_class.return_value = mock_client
+            mock_client.images.edit.return_value = mock_response
 
-                generate_painted_images([_make_image_bytes(8, 8)], FAKE_PROMPT)
+            generate_painted_images([_make_image_bytes(8, 8)], FAKE_PROMPT)
 
         call_kwargs = mock_client.images.edit.call_args.kwargs
         assert call_kwargs["model"] == DEFAULT_OPENAI_MODEL
@@ -575,13 +581,15 @@ class TestGeneratePaintedImages:
         """Reference images should be downscaled and sent as PNG."""
         mock_response = _make_openai_response(REQUESTED_OUTPUT_COUNT)
 
-        with patch("handler._get_openai_api_key", return_value="test-key"):
-            with patch("handler.OpenAI") as mock_openai_class:
-                mock_client = MagicMock()
-                mock_openai_class.return_value = mock_client
-                mock_client.images.edit.return_value = mock_response
+        with (
+            patch("handler._get_openai_api_key", return_value="test-key"),
+            patch("handler.OpenAI") as mock_openai_class,
+        ):
+            mock_client = MagicMock()
+            mock_openai_class.return_value = mock_client
+            mock_client.images.edit.return_value = mock_response
 
-                generate_painted_images([_make_image_bytes(3000, 2000)], FAKE_PROMPT)
+            generate_painted_images([_make_image_bytes(3000, 2000)], FAKE_PROMPT)
 
         name, file_obj, mime = mock_client.images.edit.call_args.kwargs["image"][0]
         assert name.endswith(".png")
@@ -597,12 +605,14 @@ class TestGeneratePaintedImages:
         monkeypatch.setenv("OPENAI_MODEL", "custom-image-model")
         monkeypatch.setenv("OPENAI_API_KEY_SECRET_NAME", "custom/secret")
 
-        with patch("handler._get_openai_api_key", return_value="test-key") as mock_fetch:
-            with patch("handler.OpenAI") as mock_openai_class:
-                mock_openai_class.return_value.images.edit.return_value = (
-                    _make_openai_response()
-                )
-                generate_painted_images([_make_image_bytes(8, 8)], FAKE_PROMPT)
+        with (
+            patch("handler._get_openai_api_key", return_value="test-key") as mock_fetch,
+            patch("handler.OpenAI") as mock_openai_class,
+        ):
+            mock_openai_class.return_value.images.edit.return_value = (
+                _make_openai_response()
+            )
+            generate_painted_images([_make_image_bytes(8, 8)], FAKE_PROMPT)
 
         mock_fetch.assert_called_once_with("custom/secret")
         assert mock_openai_class.return_value.images.edit.call_args.kwargs["model"] == (
@@ -611,13 +621,15 @@ class TestGeneratePaintedImages:
 
     def test_openai_client_is_built_with_explicit_timeout_and_retries(self) -> None:
         """The OpenAI client should bound each request and retry count, not use SDK defaults."""
-        with patch("handler._get_openai_api_key", return_value="test-key"):
-            with patch("handler.OpenAI") as mock_openai_class:
-                mock_openai_class.return_value.images.edit.return_value = (
-                    _make_openai_response()
-                )
+        with (
+            patch("handler._get_openai_api_key", return_value="test-key"),
+            patch("handler.OpenAI") as mock_openai_class,
+        ):
+            mock_openai_class.return_value.images.edit.return_value = (
+                _make_openai_response()
+            )
 
-                generate_painted_images([_make_image_bytes(8, 8)], FAKE_PROMPT)
+            generate_painted_images([_make_image_bytes(8, 8)], FAKE_PROMPT)
 
         assert mock_openai_class.call_args.kwargs == {
             "api_key": "test-key",
@@ -629,10 +641,12 @@ class TestGeneratePaintedImages:
         """Bytes that are not an image should raise before calling OpenAI."""
         from PIL import UnidentifiedImageError
 
-        with patch("handler._get_openai_api_key", return_value="test-key"):
-            with patch("handler.OpenAI") as mock_openai_class:
-                with pytest.raises(UnidentifiedImageError):
-                    generate_painted_images([FAKE_IMAGE], FAKE_PROMPT)
+        with (
+            patch("handler._get_openai_api_key", return_value="test-key"),
+            patch("handler.OpenAI") as mock_openai_class,
+            pytest.raises(UnidentifiedImageError),
+        ):
+            generate_painted_images([FAKE_IMAGE], FAKE_PROMPT)
 
         mock_openai_class.return_value.images.edit.assert_not_called()
 
@@ -640,14 +654,16 @@ class TestGeneratePaintedImages:
         """OpenAIError from the API should propagate to the caller."""
         from openai import OpenAIError
 
-        with patch("handler._get_openai_api_key", return_value="test-key"):
-            with patch("handler.OpenAI") as mock_openai_class:
-                mock_client = MagicMock()
-                mock_openai_class.return_value = mock_client
-                mock_client.images.edit.side_effect = OpenAIError("API error")
+        with (
+            patch("handler._get_openai_api_key", return_value="test-key"),
+            patch("handler.OpenAI") as mock_openai_class,
+        ):
+            mock_client = MagicMock()
+            mock_openai_class.return_value = mock_client
+            mock_client.images.edit.side_effect = OpenAIError("API error")
 
-                with pytest.raises(OpenAIError):
-                    generate_painted_images([_make_image_bytes(8, 8)], FAKE_PROMPT)
+            with pytest.raises(OpenAIError):
+                generate_painted_images([_make_image_bytes(8, 8)], FAKE_PROMPT)
 
     def test_secrets_manager_error_propagates(self) -> None:
         """ClientError from Secrets Manager should propagate to the caller."""
@@ -703,10 +719,12 @@ class TestGeneratePaintedImages:
                 raise _make_api_status_error(AuthenticationError, 401)
             return _make_openai_response()
 
-        with patch("handler._get_openai_api_key", return_value="key"):
-            with patch("handler.OpenAI") as mock_openai_class:
-                mock_openai_class.return_value.images.edit.side_effect = edit
-                generate_painted_images([_make_image_bytes(8, 8)], FAKE_PROMPT)
+        with (
+            patch("handler._get_openai_api_key", return_value="key"),
+            patch("handler.OpenAI") as mock_openai_class,
+        ):
+            mock_openai_class.return_value.images.edit.side_effect = edit
+            generate_painted_images([_make_image_bytes(8, 8)], FAKE_PROMPT)
 
         assert len(sent_bodies) == 2
         assert sent_bodies[0].startswith(b"\x89PNG")
@@ -727,9 +745,8 @@ class TestGeneratePaintedImages:
             ]
             with patch(
                 "handler.OpenAI", side_effect=[first_client, second_client]
-            ) as mock_openai_class:
-                with pytest.raises(AuthenticationError):
-                    generate_painted_images([_make_image_bytes(8, 8)], FAKE_PROMPT)
+            ) as mock_openai_class, pytest.raises(AuthenticationError):
+                generate_painted_images([_make_image_bytes(8, 8)], FAKE_PROMPT)
 
         assert mock_openai_class.call_count == 2
         assert mock_secrets.get_secret_value.call_count == 2
@@ -794,9 +811,11 @@ class TestUploadImageViaPresignedUrl:
 
     def test_timeout_during_put_propagates(self) -> None:
         """A timeout from urlopen should propagate so the caller marks the job FAILED."""
-        with patch("handler.urllib.request.urlopen", side_effect=TimeoutError("timed out")):
-            with pytest.raises(TimeoutError):
-                _upload_image_via_presigned_url("https://example.com/put", FAKE_IMAGE)
+        with (
+            patch("handler.urllib.request.urlopen", side_effect=TimeoutError("timed out")),
+            pytest.raises(TimeoutError),
+        ):
+            _upload_image_via_presigned_url("https://example.com/put", FAKE_IMAGE)
 
 
 class TestUploadPaintedImages:
@@ -809,9 +828,11 @@ class TestUploadPaintedImages:
         s3.create_bucket(Bucket=PAINT_BUCKET)
         images = [FAKE_IMAGE] * REQUESTED_OUTPUT_COUNT
 
-        with patch.dict(os.environ, {"PAINT_BUCKET_NAME": PAINT_BUCKET}):
-            with patch("handler._upload_image_via_presigned_url") as mock_upload:
-                upload_painted_images(JOB_ID, images)
+        with (
+            patch.dict(os.environ, {"PAINT_BUCKET_NAME": PAINT_BUCKET}),
+            patch("handler._upload_image_via_presigned_url") as mock_upload,
+        ):
+            upload_painted_images(JOB_ID, images)
 
         assert mock_upload.call_count == REQUESTED_OUTPUT_COUNT
 
@@ -827,17 +848,18 @@ class TestUploadPaintedImages:
         def capture_upload(url: str, data: bytes) -> None:
             uploaded_data.append(data)
 
-        with patch.dict(os.environ, {"PAINT_BUCKET_NAME": PAINT_BUCKET}):
-            with patch("handler._upload_image_via_presigned_url", side_effect=capture_upload):
-                upload_painted_images(JOB_ID, images)
+        with (
+            patch.dict(os.environ, {"PAINT_BUCKET_NAME": PAINT_BUCKET}),
+            patch("handler._upload_image_via_presigned_url", side_effect=capture_upload),
+        ):
+            upload_painted_images(JOB_ID, images)
 
         assert uploaded_data == images
 
     def test_missing_bucket_env_var_raises_key_error(self) -> None:
         """Missing PAINT_BUCKET_NAME should raise KeyError."""
-        with patch.dict(os.environ, {}, clear=True):
-            with pytest.raises(KeyError):
-                upload_painted_images(JOB_ID, [FAKE_IMAGE])
+        with patch.dict(os.environ, {}, clear=True), pytest.raises(KeyError):
+            upload_painted_images(JOB_ID, [FAKE_IMAGE])
 
 
 class TestGetJob:
@@ -886,9 +908,11 @@ class TestGetJob:
         dynamodb = boto3.client("dynamodb")
         _create_dynamo_table(dynamodb)
 
-        with patch.dict(os.environ, {"JOBS_TABLE_NAME": TABLE_NAME}):
-            with pytest.raises(JobNotFoundError, match="Job .* not found"):
-                get_job(JOB_ID)
+        with (
+            patch.dict(os.environ, {"JOBS_TABLE_NAME": TABLE_NAME}),
+            pytest.raises(JobNotFoundError, match="Job .* not found"),
+        ):
+            get_job(JOB_ID)
 
     @mock_aws
     def test_unknown_status_value_raises_value_error(self) -> None:
@@ -900,9 +924,8 @@ class TestGetJob:
             Item={"jobId": {"S": JOB_ID}, "jobStatus": {"S": "BOGUS"}},
         )
 
-        with patch.dict(os.environ, {"JOBS_TABLE_NAME": TABLE_NAME}):
-            with pytest.raises(ValueError):
-                get_job(JOB_ID)
+        with patch.dict(os.environ, {"JOBS_TABLE_NAME": TABLE_NAME}), pytest.raises(ValueError):
+            get_job(JOB_ID)
 
     def test_performs_single_strongly_consistent_read(self) -> None:
         """Status and instruction must come from one ConsistentRead GetItem call."""
@@ -926,9 +949,8 @@ class TestGetJob:
 
     def test_missing_table_env_var_raises_key_error(self) -> None:
         """Missing JOBS_TABLE_NAME should raise KeyError."""
-        with patch.dict(os.environ, {}, clear=True):
-            with pytest.raises(KeyError):
-                get_job(JOB_ID)
+        with patch.dict(os.environ, {}, clear=True), pytest.raises(KeyError):
+            get_job(JOB_ID)
 
 
 class TestBuildPrompt:
@@ -977,17 +999,18 @@ class TestUpdateJobStatus:
         _create_dynamo_table(dynamodb)
         _put_job(dynamodb, JobStatus.PAINTED)
 
-        with patch.dict(os.environ, {"JOBS_TABLE_NAME": TABLE_NAME}):
-            with pytest.raises(ClientError) as exc_info:
-                update_job_status(JOB_ID, JobStatus.PAINTED)
+        with (
+            patch.dict(os.environ, {"JOBS_TABLE_NAME": TABLE_NAME}),
+            pytest.raises(ClientError) as exc_info,
+        ):
+            update_job_status(JOB_ID, JobStatus.PAINTED)
 
         assert exc_info.value.response["Error"]["Code"] == "ConditionalCheckFailedException"
 
     def test_missing_table_env_var_raises_key_error(self) -> None:
         """Missing JOBS_TABLE_NAME should raise KeyError."""
-        with patch.dict(os.environ, {}, clear=True):
-            with pytest.raises(KeyError):
-                update_job_status(JOB_ID, JobStatus.PAINTED)
+        with patch.dict(os.environ, {}, clear=True), pytest.raises(KeyError):
+            update_job_status(JOB_ID, JobStatus.PAINTED)
 
 
 class TestNotifyGuideCreation:
@@ -1009,9 +1032,8 @@ class TestNotifyGuideCreation:
 
     def test_missing_queue_url_env_var_raises_key_error(self) -> None:
         """Missing GUIDE_CREATION_QUEUE_URL should raise KeyError."""
-        with patch.dict(os.environ, {}, clear=True):
-            with pytest.raises(KeyError):
-                notify_guide_creation(JOB_ID)
+        with patch.dict(os.environ, {}, clear=True), pytest.raises(KeyError):
+            notify_guide_creation(JOB_ID)
 
 
 class TestUpdateJobStatusExpectedStatus:
@@ -1037,9 +1059,11 @@ class TestUpdateJobStatusExpectedStatus:
         _create_dynamo_table(dynamodb)
         _put_job(dynamodb, JobStatus.FAILED)
 
-        with patch.dict(os.environ, {"JOBS_TABLE_NAME": TABLE_NAME}):
-            with pytest.raises(ClientError) as exc_info:
-                update_job_status(JOB_ID, JobStatus.PAINTED, expected_status=JobStatus.IN_PROGRESS)
+        with (
+            patch.dict(os.environ, {"JOBS_TABLE_NAME": TABLE_NAME}),
+            pytest.raises(ClientError) as exc_info,
+        ):
+            update_job_status(JOB_ID, JobStatus.PAINTED, expected_status=JobStatus.IN_PROGRESS)
 
         assert exc_info.value.response["Error"]["Code"] == "ConditionalCheckFailedException"
 
@@ -1135,9 +1159,8 @@ class TestNotifyResultFailure:
 
     def test_missing_queue_url_env_var_raises_key_error(self) -> None:
         """Missing RESULT_QUEUE_URL should raise KeyError."""
-        with patch.dict(os.environ, {}, clear=True):
-            with pytest.raises(KeyError):
-                notify_result_failure(JOB_ID, "reason")
+        with patch.dict(os.environ, {}, clear=True), pytest.raises(KeyError):
+            notify_result_failure(JOB_ID, "reason")
 
 
 class TestNotifyResultImageReady:
@@ -1156,9 +1179,8 @@ class TestNotifyResultImageReady:
 
     def test_missing_queue_url_env_var_raises_key_error(self) -> None:
         """Missing RESULT_QUEUE_URL should raise KeyError."""
-        with patch.dict(os.environ, {}, clear=True):
-            with pytest.raises(KeyError):
-                notify_result_image_ready(JOB_ID)
+        with patch.dict(os.environ, {}, clear=True), pytest.raises(KeyError):
+            notify_result_image_ready(JOB_ID)
 
 
 @pytest.fixture
@@ -1203,14 +1225,16 @@ class TestLambdaHandler:
 
         mock_response = _make_openai_response(REQUESTED_OUTPUT_COUNT)
 
-        with patch.dict(os.environ, env_vars):
-            with patch("handler._get_openai_api_key", return_value="test-api-key"):
-                with patch("handler.OpenAI") as mock_openai_class:
-                    mock_client = MagicMock()
-                    mock_openai_class.return_value = mock_client
-                    mock_client.images.edit.return_value = mock_response
-                    with patch("handler._upload_image_via_presigned_url"):
-                        lambda_handler(_make_sqs_event(JOB_ID), None)
+        with (
+            patch.dict(os.environ, env_vars),
+            patch("handler._get_openai_api_key", return_value="test-api-key"),
+            patch("handler.OpenAI") as mock_openai_class,
+        ):
+            mock_client = MagicMock()
+            mock_openai_class.return_value = mock_client
+            mock_client.images.edit.return_value = mock_response
+            with patch("handler._upload_image_via_presigned_url"):
+                lambda_handler(_make_sqs_event(JOB_ID), None)
 
         item = dynamodb.get_item(TableName=TABLE_NAME, Key={"jobId": {"S": JOB_ID}})["Item"]
         assert item["jobStatus"]["S"] == JobStatus.PAINTED
@@ -1237,23 +1261,27 @@ class TestLambdaHandler:
         env_vars["GUIDE_CREATION_QUEUE_URL"] = sqs.create_queue(QueueName="guide-queue")["QueueUrl"]
         _create_result_queue(env_vars)
 
-        with patch.dict(os.environ, env_vars):
-            with patch("handler._get_openai_api_key", return_value="test-api-key"):
-                with patch("handler.OpenAI") as mock_openai_class:
-                    mock_client = MagicMock()
-                    mock_openai_class.return_value = mock_client
-                    mock_client.images.edit.return_value = _make_openai_response()
-                    with patch("handler._upload_image_via_presigned_url"):
-                        lambda_handler(_make_sqs_event(JOB_ID), None)
+        with (
+            patch.dict(os.environ, env_vars),
+            patch("handler._get_openai_api_key", return_value="test-api-key"),
+            patch("handler.OpenAI") as mock_openai_class,
+        ):
+            mock_client = MagicMock()
+            mock_openai_class.return_value = mock_client
+            mock_client.images.edit.return_value = _make_openai_response()
+            with patch("handler._upload_image_via_presigned_url"):
+                lambda_handler(_make_sqs_event(JOB_ID), None)
 
         prompt = mock_client.images.edit.call_args.kwargs["prompt"]
         assert prompt == f"Instruction: Paint the cloak red + Prompt: {FAKE_PROMPT}"
 
     def test_missing_job_id_raises_value_error(self, env_vars: dict) -> None:
         """Unparseable SQS message should raise ValueError (routes to DLQ)."""
-        with patch.dict(os.environ, env_vars):
-            with pytest.raises(ValueError, match="Missing or invalid jobId"):
-                lambda_handler({"Records": []}, None)
+        with (
+            patch.dict(os.environ, env_vars),
+            pytest.raises(ValueError, match="Missing or invalid jobId"),
+        ):
+            lambda_handler({"Records": []}, None)
 
     @mock_aws
     def test_job_not_in_progress_raises_value_error(self, env_vars: dict) -> None:
@@ -1262,9 +1290,11 @@ class TestLambdaHandler:
         _create_dynamo_table(dynamodb)
         _put_job(dynamodb, JobStatus.FAILED)
 
-        with patch.dict(os.environ, env_vars):
-            with pytest.raises(ValueError, match="not in IN_PROGRESS status"):
-                lambda_handler(_make_sqs_event(JOB_ID), None)
+        with (
+            patch.dict(os.environ, env_vars),
+            pytest.raises(ValueError, match="not in IN_PROGRESS status"),
+        ):
+            lambda_handler(_make_sqs_event(JOB_ID), None)
 
     @mock_aws
     def test_job_not_found_raises_value_error(self, env_vars: dict) -> None:
@@ -1272,9 +1302,11 @@ class TestLambdaHandler:
         dynamodb = boto3.client("dynamodb")
         _create_dynamo_table(dynamodb)
 
-        with patch.dict(os.environ, env_vars):
-            with pytest.raises(ValueError, match="not found") as exc_info:
-                lambda_handler(_make_sqs_event(JOB_ID), None)
+        with (
+            patch.dict(os.environ, env_vars),
+            pytest.raises(ValueError, match="not found") as exc_info,
+        ):
+            lambda_handler(_make_sqs_event(JOB_ID), None)
 
         assert isinstance(exc_info.value.__cause__, JobNotFoundError)
 
@@ -1282,9 +1314,11 @@ class TestLambdaHandler:
         """A missing JOBS_TABLE_NAME is a configuration error and must not be reported as job-not-found."""
         env_without_table = {k: v for k, v in env_vars.items() if k != "JOBS_TABLE_NAME"}
 
-        with patch.dict(os.environ, env_without_table, clear=True):
-            with pytest.raises(KeyError, match="JOBS_TABLE_NAME"):
-                lambda_handler(_make_sqs_event(JOB_ID), None)
+        with (
+            patch.dict(os.environ, env_without_table, clear=True),
+            pytest.raises(KeyError, match="JOBS_TABLE_NAME"),
+        ):
+            lambda_handler(_make_sqs_event(JOB_ID), None)
 
     @mock_aws
     def test_download_failure_updates_status_to_failed(self, env_vars: dict) -> None:
@@ -1294,13 +1328,18 @@ class TestLambdaHandler:
         _create_dynamo_table(dynamodb)
         _put_job(dynamodb, JobStatus.IN_PROGRESS)
 
-        with patch.dict(os.environ, env_vars):
-            with patch("handler.download_reference_image") as mock_dl:
-                mock_dl.side_effect = ClientError(
-                    {"Error": {"Code": "NoSuchBucket", "Message": "Not found"}},
-                    "ListObjectsV2",
-                )
-                lambda_handler(_make_sqs_event(JOB_ID), None)
+        with (
+
+            patch.dict(os.environ, env_vars),
+
+            patch("handler.download_reference_image") as mock_dl,
+
+        ):
+            mock_dl.side_effect = ClientError(
+                {"Error": {"Code": "NoSuchBucket", "Message": "Not found"}},
+                "ListObjectsV2",
+            )
+            lambda_handler(_make_sqs_event(JOB_ID), None)
 
         item = dynamodb.get_item(TableName=TABLE_NAME, Key={"jobId": {"S": JOB_ID}})["Item"]
         assert item["jobStatus"]["S"] == JobStatus.FAILED
@@ -1313,14 +1352,16 @@ class TestLambdaHandler:
         _create_dynamo_table(dynamodb)
         _put_job(dynamodb, JobStatus.IN_PROGRESS)
 
-        with patch.dict(os.environ, env_vars):
-            with patch("handler.download_reference_image", return_value=FAKE_IMAGE):
-                with patch("handler.fetch_prompt_from_s3") as mock_fetch:
-                    mock_fetch.side_effect = ClientError(
-                        {"Error": {"Code": "NoSuchKey", "Message": "Not found"}},
-                        "GetObject",
-                    )
-                    lambda_handler(_make_sqs_event(JOB_ID), None)
+        with (
+            patch.dict(os.environ, env_vars),
+            patch("handler.download_reference_image", return_value=FAKE_IMAGE),
+            patch("handler.fetch_prompt_from_s3") as mock_fetch,
+        ):
+            mock_fetch.side_effect = ClientError(
+                {"Error": {"Code": "NoSuchKey", "Message": "Not found"}},
+                "GetObject",
+            )
+            lambda_handler(_make_sqs_event(JOB_ID), None)
 
         item = dynamodb.get_item(TableName=TABLE_NAME, Key={"jobId": {"S": JOB_ID}})["Item"]
         assert item["jobStatus"]["S"] == JobStatus.FAILED
@@ -1335,12 +1376,14 @@ class TestLambdaHandler:
         _create_dynamo_table(dynamodb)
         _put_job(dynamodb, JobStatus.IN_PROGRESS)
 
-        with patch.dict(os.environ, env_vars):
-            with patch("handler.download_reference_image", return_value=FAKE_IMAGE):
-                with patch("handler.fetch_prompt_from_s3", return_value=FAKE_PROMPT):
-                    with patch("handler.generate_painted_images") as mock_gen:
-                        mock_gen.side_effect = OpenAIError("Rate limit")
-                        lambda_handler(_make_sqs_event(JOB_ID), None)
+        with (
+            patch.dict(os.environ, env_vars),
+            patch("handler.download_reference_image", return_value=FAKE_IMAGE),
+            patch("handler.fetch_prompt_from_s3", return_value=FAKE_PROMPT),
+            patch("handler.generate_painted_images") as mock_gen,
+        ):
+            mock_gen.side_effect = OpenAIError("Rate limit")
+            lambda_handler(_make_sqs_event(JOB_ID), None)
 
         item = dynamodb.get_item(TableName=TABLE_NAME, Key={"jobId": {"S": JOB_ID}})["Item"]
         assert item["jobStatus"]["S"] == JobStatus.FAILED
@@ -1353,11 +1396,13 @@ class TestLambdaHandler:
         _create_dynamo_table(dynamodb)
         _put_job(dynamodb, JobStatus.IN_PROGRESS)
 
-        with patch.dict(os.environ, env_vars):
-            with patch("handler.download_reference_image", return_value=FAKE_IMAGE):
-                with patch("handler.fetch_prompt_from_s3", return_value=FAKE_PROMPT):
-                    with patch("handler.generate_painted_images", return_value=[]):
-                        lambda_handler(_make_sqs_event(JOB_ID), None)
+        with (
+            patch.dict(os.environ, env_vars),
+            patch("handler.download_reference_image", return_value=FAKE_IMAGE),
+            patch("handler.fetch_prompt_from_s3", return_value=FAKE_PROMPT),
+            patch("handler.generate_painted_images", return_value=[]),
+        ):
+            lambda_handler(_make_sqs_event(JOB_ID), None)
 
         item = dynamodb.get_item(TableName=TABLE_NAME, Key={"jobId": {"S": JOB_ID}})["Item"]
         assert item["jobStatus"]["S"] == JobStatus.FAILED
@@ -1372,15 +1417,17 @@ class TestLambdaHandler:
         _create_dynamo_table(dynamodb)
         _put_job(dynamodb, JobStatus.IN_PROGRESS)
 
-        with patch.dict(os.environ, env_vars):
-            with patch("handler.download_reference_image", return_value=FAKE_IMAGE):
-                with patch("handler.fetch_prompt_from_s3", return_value=FAKE_PROMPT):
-                    with patch(
-                        "handler.generate_painted_images",
-                        return_value=[FAKE_IMAGE] * (REQUESTED_OUTPUT_COUNT + 1),
-                    ):
-                        with patch("handler.upload_painted_images") as mock_upload:
-                            lambda_handler(_make_sqs_event(JOB_ID), None)
+        with (
+            patch.dict(os.environ, env_vars),
+            patch("handler.download_reference_image", return_value=FAKE_IMAGE),
+            patch("handler.fetch_prompt_from_s3", return_value=FAKE_PROMPT),
+            patch(
+                            "handler.generate_painted_images",
+                            return_value=[FAKE_IMAGE] * (REQUESTED_OUTPUT_COUNT + 1),
+                        ),
+            patch("handler.upload_painted_images") as mock_upload,
+        ):
+            lambda_handler(_make_sqs_event(JOB_ID), None)
 
         mock_upload.assert_not_called()
         item = dynamodb.get_item(TableName=TABLE_NAME, Key={"jobId": {"S": JOB_ID}})["Item"]
@@ -1394,15 +1441,17 @@ class TestLambdaHandler:
         _create_dynamo_table(dynamodb)
         _put_job(dynamodb, JobStatus.IN_PROGRESS)
 
-        with patch.dict(os.environ, env_vars):
-            with patch("handler.download_reference_image", return_value=FAKE_IMAGE):
-                with patch("handler.fetch_prompt_from_s3", return_value=FAKE_PROMPT):
-                    with patch("handler.generate_painted_images", return_value=[FAKE_IMAGE]):
-                        with patch("handler.upload_painted_images") as mock_upload:
-                            mock_upload.side_effect = urllib.error.HTTPError(
-                                None, 403, "Forbidden", {}, None
-                            )
-                            lambda_handler(_make_sqs_event(JOB_ID), None)
+        with (
+            patch.dict(os.environ, env_vars),
+            patch("handler.download_reference_image", return_value=FAKE_IMAGE),
+            patch("handler.fetch_prompt_from_s3", return_value=FAKE_PROMPT),
+            patch("handler.generate_painted_images", return_value=[FAKE_IMAGE]),
+            patch("handler.upload_painted_images") as mock_upload,
+        ):
+            mock_upload.side_effect = urllib.error.HTTPError(
+                None, 403, "Forbidden", {}, None
+            )
+            lambda_handler(_make_sqs_event(JOB_ID), None)
 
         item = dynamodb.get_item(TableName=TABLE_NAME, Key={"jobId": {"S": JOB_ID}})["Item"]
         assert item["jobStatus"]["S"] == JobStatus.FAILED
@@ -1432,17 +1481,19 @@ class TestLambdaHandler:
                 ExpressionAttributeValues={":status": {"S": "FAILED"}},
             )
 
-        with patch.dict(os.environ, env_vars):
-            with patch("handler.download_reference_image", return_value=FAKE_IMAGE):
-                with patch("handler.fetch_prompt_from_s3", return_value=FAKE_PROMPT):
-                    with patch("handler.generate_painted_images", return_value=[FAKE_IMAGE]):
-                        with patch(
-                            "handler.upload_painted_images",
-                            side_effect=concurrent_writer_marks_failed,
-                        ):
-                            with patch("handler.notify_guide_creation") as mock_notify:
-                                with pytest.raises(ClientError):
-                                    lambda_handler(_make_sqs_event(JOB_ID), None)
+        with (
+            patch.dict(os.environ, env_vars),
+            patch("handler.download_reference_image", return_value=FAKE_IMAGE),
+            patch("handler.fetch_prompt_from_s3", return_value=FAKE_PROMPT),
+            patch("handler.generate_painted_images", return_value=[FAKE_IMAGE]),
+            patch(
+                                "handler.upload_painted_images",
+                                side_effect=concurrent_writer_marks_failed,
+                            ),
+            patch("handler.notify_guide_creation") as mock_notify,
+            pytest.raises(ClientError),
+        ):
+            lambda_handler(_make_sqs_event(JOB_ID), None)
 
         item = dynamodb.get_item(TableName=TABLE_NAME, Key={"jobId": {"S": JOB_ID}})["Item"]
         assert item["jobStatus"]["S"] == JobStatus.FAILED
@@ -1464,19 +1515,23 @@ class TestLambdaHandler:
         _create_dynamo_table(dynamodb)
         _put_job(dynamodb, JobStatus.IN_PROGRESS)
 
-        with patch.dict(os.environ, env_vars):
-            with patch("handler.download_reference_image", return_value=FAKE_IMAGE):
-                with patch("handler.fetch_prompt_from_s3", return_value=FAKE_PROMPT):
-                    with patch("handler.generate_painted_images", return_value=[FAKE_IMAGE]):
-                        with patch("handler.upload_painted_images"):
-                            with patch("handler.notify_guide_creation") as mock_notify:
-                                mock_notify.side_effect = ClientError(
-                                    {"Error": {"Code": "Throttling", "Message": "Slow down"}},
-                                    "SendMessage",
-                                )
-                                with patch("handler.notify_result_failure") as mock_report:
-                                    with pytest.raises(ClientError):
-                                        lambda_handler(_make_sqs_event(JOB_ID), None)
+        with (
+            patch.dict(os.environ, env_vars),
+            patch("handler.download_reference_image", return_value=FAKE_IMAGE),
+            patch("handler.fetch_prompt_from_s3", return_value=FAKE_PROMPT),
+            patch("handler.generate_painted_images", return_value=[FAKE_IMAGE]),
+            patch("handler.upload_painted_images"),
+            patch("handler.notify_guide_creation") as mock_notify,
+        ):
+            mock_notify.side_effect = ClientError(
+                {"Error": {"Code": "Throttling", "Message": "Slow down"}},
+                "SendMessage",
+            )
+            with (
+                patch("handler.notify_result_failure") as mock_report,
+                pytest.raises(ClientError),
+            ):
+                lambda_handler(_make_sqs_event(JOB_ID), None)
 
         item = dynamodb.get_item(TableName=TABLE_NAME, Key={"jobId": {"S": JOB_ID}})["Item"]
         assert item["jobStatus"]["S"] == JobStatus.PAINTED
@@ -1506,13 +1561,15 @@ class TestLambdaHandler:
         env_vars["RESULT_QUEUE_URL"] = result_url
         permanent = ClientError({"Error": {"Code": error_code, "Message": "Denied"}}, "SendMessage")
 
-        with patch.dict(os.environ, env_vars):
-            with patch("handler.download_reference_image", return_value=FAKE_IMAGE):
-                with patch("handler.fetch_prompt_from_s3", return_value=FAKE_PROMPT):
-                    with patch("handler.generate_painted_images", return_value=[FAKE_IMAGE]):
-                        with patch("handler.upload_painted_images"):
-                            with patch("handler.notify_guide_creation", side_effect=permanent):
-                                lambda_handler(_make_sqs_event(JOB_ID), None)
+        with (
+            patch.dict(os.environ, env_vars),
+            patch("handler.download_reference_image", return_value=FAKE_IMAGE),
+            patch("handler.fetch_prompt_from_s3", return_value=FAKE_PROMPT),
+            patch("handler.generate_painted_images", return_value=[FAKE_IMAGE]),
+            patch("handler.upload_painted_images"),
+            patch("handler.notify_guide_creation", side_effect=permanent),
+        ):
+            lambda_handler(_make_sqs_event(JOB_ID), None)
 
         item = dynamodb.get_item(TableName=TABLE_NAME, Key={"jobId": {"S": JOB_ID}})["Item"]
         assert item["jobStatus"]["S"] == JobStatus.FAILED
@@ -1541,10 +1598,12 @@ class TestLambdaHandler:
             "SendMessage",
         )
 
-        with patch.dict(os.environ, env_vars):
-            with patch("handler.generate_painted_images") as mock_gen:
-                with patch("handler.notify_guide_creation", side_effect=permanent):
-                    lambda_handler(_make_sqs_event(JOB_ID), None)
+        with (
+            patch.dict(os.environ, env_vars),
+            patch("handler.generate_painted_images") as mock_gen,
+            patch("handler.notify_guide_creation", side_effect=permanent),
+        ):
+            lambda_handler(_make_sqs_event(JOB_ID), None)
 
         mock_gen.assert_not_called()
         item = dynamodb.get_item(TableName=TABLE_NAME, Key={"jobId": {"S": JOB_ID}})["Item"]
@@ -1561,20 +1620,22 @@ class TestLambdaHandler:
         _create_result_queue(env_vars)
         calls: list[str] = []
 
-        with patch.dict(os.environ, env_vars):
-            with patch("handler.download_reference_image", return_value=FAKE_IMAGE):
-                with patch("handler.fetch_prompt_from_s3", return_value=FAKE_PROMPT):
-                    with patch("handler.generate_painted_images", return_value=[FAKE_IMAGE]):
-                        with patch("handler.upload_painted_images"):
-                            with patch(
-                                "handler.notify_guide_creation",
-                                side_effect=lambda job_id: calls.append("guide"),
-                            ):
-                                with patch(
+        with (
+            patch.dict(os.environ, env_vars),
+            patch("handler.download_reference_image", return_value=FAKE_IMAGE),
+            patch("handler.fetch_prompt_from_s3", return_value=FAKE_PROMPT),
+            patch("handler.generate_painted_images", return_value=[FAKE_IMAGE]),
+            patch("handler.upload_painted_images"),
+            patch(
+                                    "handler.notify_guide_creation",
+                                    side_effect=lambda job_id: calls.append("guide"),
+                                ),
+            patch(
                                     "handler.notify_result_image_ready",
                                     side_effect=lambda job_id: calls.append("image_ready"),
-                                ):
-                                    lambda_handler(_make_sqs_event(JOB_ID), None)
+                                ),
+        ):
+            lambda_handler(_make_sqs_event(JOB_ID), None)
 
         assert calls == ["guide", "image_ready"]
 
@@ -1593,13 +1654,15 @@ class TestLambdaHandler:
             {"Error": {"Code": "Throttling", "Message": "Slow down"}}, "SendMessage"
         )
 
-        with patch.dict(os.environ, env_vars):
-            with patch("handler.download_reference_image", return_value=FAKE_IMAGE):
-                with patch("handler.fetch_prompt_from_s3", return_value=FAKE_PROMPT):
-                    with patch("handler.generate_painted_images", return_value=[FAKE_IMAGE]):
-                        with patch("handler.upload_painted_images"):
-                            with patch("handler.notify_result_image_ready", side_effect=throttled):
-                                lambda_handler(_make_sqs_event(JOB_ID), None)
+        with (
+            patch.dict(os.environ, env_vars),
+            patch("handler.download_reference_image", return_value=FAKE_IMAGE),
+            patch("handler.fetch_prompt_from_s3", return_value=FAKE_PROMPT),
+            patch("handler.generate_painted_images", return_value=[FAKE_IMAGE]),
+            patch("handler.upload_painted_images"),
+            patch("handler.notify_result_image_ready", side_effect=throttled),
+        ):
+            lambda_handler(_make_sqs_event(JOB_ID), None)
 
         item = dynamodb.get_item(TableName=TABLE_NAME, Key={"jobId": {"S": JOB_ID}})["Item"]
         assert item["jobStatus"]["S"] == JobStatus.PAINTED
@@ -1624,13 +1687,15 @@ class TestLambdaHandler:
         )["QueueUrl"]
         error = EndpointConnectionError(endpoint_url="https://sqs.example.invalid")
 
-        with patch.dict(os.environ, env_vars):
-            with patch("handler.download_reference_image", return_value=FAKE_IMAGE):
-                with patch("handler.fetch_prompt_from_s3", return_value=FAKE_PROMPT):
-                    with patch("handler.generate_painted_images", return_value=[FAKE_IMAGE]):
-                        with patch("handler.upload_painted_images"):
-                            with patch("handler.notify_result_image_ready", side_effect=error):
-                                lambda_handler(_make_sqs_event(JOB_ID), None)
+        with (
+            patch.dict(os.environ, env_vars),
+            patch("handler.download_reference_image", return_value=FAKE_IMAGE),
+            patch("handler.fetch_prompt_from_s3", return_value=FAKE_PROMPT),
+            patch("handler.generate_painted_images", return_value=[FAKE_IMAGE]),
+            patch("handler.upload_painted_images"),
+            patch("handler.notify_result_image_ready", side_effect=error),
+        ):
+            lambda_handler(_make_sqs_event(JOB_ID), None)
 
         stages = [getattr(r, "stage", None) for r in caplog.records]
         assert "notify_image_ready_error" in stages
@@ -1648,12 +1713,14 @@ class TestLambdaHandler:
         env_vars["GUIDE_CREATION_QUEUE_URL"] = guide_url
         env_without_queue = {k: v for k, v in env_vars.items() if k != "RESULT_QUEUE_URL"}
 
-        with patch.dict(os.environ, env_without_queue):
-            with patch("handler.download_reference_image", return_value=FAKE_IMAGE):
-                with patch("handler.fetch_prompt_from_s3", return_value=FAKE_PROMPT):
-                    with patch("handler.generate_painted_images", return_value=[FAKE_IMAGE]):
-                        with patch("handler.upload_painted_images"):
-                            lambda_handler(_make_sqs_event(JOB_ID), None)
+        with (
+            patch.dict(os.environ, env_without_queue),
+            patch("handler.download_reference_image", return_value=FAKE_IMAGE),
+            patch("handler.fetch_prompt_from_s3", return_value=FAKE_PROMPT),
+            patch("handler.generate_painted_images", return_value=[FAKE_IMAGE]),
+            patch("handler.upload_painted_images"),
+        ):
+            lambda_handler(_make_sqs_event(JOB_ID), None)
 
         item = dynamodb.get_item(TableName=TABLE_NAME, Key={"jobId": {"S": JOB_ID}})["Item"]
         assert item["jobStatus"]["S"] == JobStatus.PAINTED
@@ -1671,9 +1738,11 @@ class TestLambdaHandler:
         _put_job(dynamodb, JobStatus.IN_PROGRESS)
         result_url = _create_result_queue(env_vars)
 
-        with patch.dict(os.environ, env_vars):
-            with patch("handler.download_reference_image", side_effect=ValueError("boom")):
-                lambda_handler(_make_sqs_event(JOB_ID), None)
+        with (
+            patch.dict(os.environ, env_vars),
+            patch("handler.download_reference_image", side_effect=ValueError("boom")),
+        ):
+            lambda_handler(_make_sqs_event(JOB_ID), None)
 
         assert _queue_bodies(result_url) == [
             {"jobId": JOB_ID, "status": "FAILED", "message": "Painting failed: ValueError"}
@@ -1691,14 +1760,16 @@ class TestLambdaHandler:
             {"Error": {"Code": "Throttling", "Message": "Slow down"}}, "SendMessage"
         )
 
-        with patch.dict(os.environ, env_vars):
-            with patch("handler.download_reference_image", return_value=FAKE_IMAGE):
-                with patch("handler.fetch_prompt_from_s3", return_value=FAKE_PROMPT):
-                    with patch("handler.generate_painted_images", return_value=[FAKE_IMAGE]):
-                        with patch("handler.upload_painted_images"):
-                            with patch("handler.notify_guide_creation", side_effect=throttled):
-                                with pytest.raises(ClientError):
-                                    lambda_handler(_make_sqs_event(JOB_ID), None)
+        with (
+            patch.dict(os.environ, env_vars),
+            patch("handler.download_reference_image", return_value=FAKE_IMAGE),
+            patch("handler.fetch_prompt_from_s3", return_value=FAKE_PROMPT),
+            patch("handler.generate_painted_images", return_value=[FAKE_IMAGE]),
+            patch("handler.upload_painted_images"),
+            patch("handler.notify_guide_creation", side_effect=throttled),
+            pytest.raises(ClientError),
+        ):
+            lambda_handler(_make_sqs_event(JOB_ID), None)
 
         assert _queue_bodies(result_url) == []
 
@@ -1712,19 +1783,24 @@ class TestLambdaHandler:
         _create_dynamo_table(dynamodb)
         _put_job(dynamodb, JobStatus.IN_PROGRESS)
 
-        with patch.dict(os.environ, env_vars):
-            with patch("handler.download_reference_image") as mock_dl:
-                mock_dl.side_effect = ClientError(
-                    {"Error": {"Code": "NoSuchBucket", "Message": "Not found"}},
-                    "ListObjectsV2",
+        with (
+
+            patch.dict(os.environ, env_vars),
+
+            patch("handler.download_reference_image") as mock_dl,
+
+        ):
+            mock_dl.side_effect = ClientError(
+                {"Error": {"Code": "NoSuchBucket", "Message": "Not found"}},
+                "ListObjectsV2",
+            )
+            with patch("handler.update_job_status") as mock_update:
+                mock_update.side_effect = ClientError(
+                    {"Error": {"Code": "ThrottlingException", "Message": "Throttled"}},
+                    "UpdateItem",
                 )
-                with patch("handler.update_job_status") as mock_update:
-                    mock_update.side_effect = ClientError(
-                        {"Error": {"Code": "ThrottlingException", "Message": "Throttled"}},
-                        "UpdateItem",
-                    )
-                    with patch("handler.notify_result_failure"):
-                        lambda_handler(_make_sqs_event(JOB_ID), None)
+                with patch("handler.notify_result_failure"):
+                    lambda_handler(_make_sqs_event(JOB_ID), None)
 
         mock_update.assert_called_once_with(JOB_ID, JobStatus.FAILED, JobStatus.IN_PROGRESS)
         item = dynamodb.get_item(TableName=TABLE_NAME, Key={"jobId": {"S": JOB_ID}})["Item"]
@@ -1748,10 +1824,15 @@ class TestLambdaHandler:
         sqs = boto3.client("sqs")
         env_vars["RESULT_QUEUE_URL"] = sqs.create_queue(QueueName="result-q")["QueueUrl"]
 
-        with patch.dict(os.environ, env_vars):
-            with patch("handler.download_reference_image") as mock_dl:
-                mock_dl.side_effect = ValueError("secret detail")
-                lambda_handler(_make_sqs_event(JOB_ID), None)
+        with (
+
+            patch.dict(os.environ, env_vars),
+
+            patch("handler.download_reference_image") as mock_dl,
+
+        ):
+            mock_dl.side_effect = ValueError("secret detail")
+            lambda_handler(_make_sqs_event(JOB_ID), None)
 
         messages = sqs.receive_message(QueueUrl=env_vars["RESULT_QUEUE_URL"])["Messages"]
         body = json.loads(messages[0]["Body"])
@@ -1772,9 +1853,11 @@ class TestLambdaHandler:
         _put_job(dynamodb, JobStatus.IN_PROGRESS)
         env_without_queue = {k: v for k, v in env_vars.items() if k != "RESULT_QUEUE_URL"}
 
-        with patch.dict(os.environ, env_without_queue):
-            with patch("handler.download_reference_image", side_effect=ValueError("boom")):
-                lambda_handler(_make_sqs_event(JOB_ID), None)
+        with (
+            patch.dict(os.environ, env_without_queue),
+            patch("handler.download_reference_image", side_effect=ValueError("boom")),
+        ):
+            lambda_handler(_make_sqs_event(JOB_ID), None)
 
         item = dynamodb.get_item(TableName=TABLE_NAME, Key={"jobId": {"S": JOB_ID}})["Item"]
         assert item["jobStatus"]["S"] == JobStatus.FAILED
@@ -1815,9 +1898,14 @@ class TestLambdaRedelivery:
         env_vars["GUIDE_CREATION_QUEUE_URL"] = sqs.create_queue(QueueName="guide")["QueueUrl"]
         result_url = _create_result_queue(env_vars)
 
-        with patch.dict(os.environ, env_vars):
-            with patch("handler.generate_painted_images") as mock_gen:
-                lambda_handler(_make_sqs_event(JOB_ID), None)
+        with (
+
+            patch.dict(os.environ, env_vars),
+
+            patch("handler.generate_painted_images") as mock_gen,
+
+        ):
+            lambda_handler(_make_sqs_event(JOB_ID), None)
 
         mock_gen.assert_not_called()
         assert self._queue_bodies(env_vars["GUIDE_CREATION_QUEUE_URL"]) == [{"jobId": JOB_ID}]
@@ -1838,9 +1926,11 @@ class TestLambdaRedelivery:
             {"Error": {"Code": "Throttling", "Message": "Slow down"}}, "SendMessage"
         )
 
-        with patch.dict(os.environ, env_vars):
-            with patch("handler.notify_result_image_ready", side_effect=throttled):
-                lambda_handler(_make_sqs_event(JOB_ID), None)
+        with (
+            patch.dict(os.environ, env_vars),
+            patch("handler.notify_result_image_ready", side_effect=throttled),
+        ):
+            lambda_handler(_make_sqs_event(JOB_ID), None)
 
         assert self._queue_bodies(guide_url) == [{"jobId": JOB_ID}]
         assert self._job_status(dynamodb) == JobStatus.PAINTED
@@ -1860,10 +1950,12 @@ class TestLambdaRedelivery:
             {"Error": {"Code": "Throttling", "Message": "Slow down"}}, "SendMessage"
         )
 
-        with patch.dict(os.environ, env_vars):
-            with patch("handler.notify_guide_creation", side_effect=throttled):
-                with pytest.raises(ClientError):
-                    lambda_handler(_make_sqs_event(JOB_ID), None)
+        with (
+            patch.dict(os.environ, env_vars),
+            patch("handler.notify_guide_creation", side_effect=throttled),
+            pytest.raises(ClientError),
+        ):
+            lambda_handler(_make_sqs_event(JOB_ID), None)
 
         assert self._queue_bodies(result_url) == []
 
@@ -1880,10 +1972,12 @@ class TestLambdaRedelivery:
         env_vars["GUIDE_CREATION_QUEUE_URL"] = sqs.create_queue(QueueName="guide")["QueueUrl"]
         result_url = _create_result_queue(env_vars)
 
-        with patch.dict(os.environ, env_vars):
-            with patch("handler.download_reference_image") as mock_dl:
-                with patch("handler.generate_painted_images") as mock_gen:
-                    lambda_handler(_make_sqs_event(JOB_ID), None)
+        with (
+            patch.dict(os.environ, env_vars),
+            patch("handler.download_reference_image") as mock_dl,
+            patch("handler.generate_painted_images") as mock_gen,
+        ):
+            lambda_handler(_make_sqs_event(JOB_ID), None)
 
         mock_dl.assert_not_called()
         mock_gen.assert_not_called()
@@ -1922,19 +2016,21 @@ class TestLambdaRedelivery:
                 Bucket=PAINT_BUCKET, Key=f"painted_images/{job_id}/image_0.png", Body=images[0]
             )
 
-        with patch.dict(os.environ, env_vars):
-            with patch("handler.download_reference_image", return_value=FAKE_IMAGE):
-                with patch("handler.fetch_prompt_from_s3", return_value=FAKE_PROMPT):
-                    with patch(
-                        "handler.generate_painted_images", return_value=[FAKE_IMAGE]
-                    ) as mock_gen:
-                        with patch("handler.upload_painted_images", side_effect=fake_upload):
-                            with patch("handler.update_job_status", side_effect=flaky_update):
-                                with pytest.raises(ClientError):
-                                    lambda_handler(_make_sqs_event(JOB_ID), None)
-                                assert self._job_status(dynamodb) == JobStatus.IN_PROGRESS
+        with (
+            patch.dict(os.environ, env_vars),
+            patch("handler.download_reference_image", return_value=FAKE_IMAGE),
+            patch("handler.fetch_prompt_from_s3", return_value=FAKE_PROMPT),
+            patch(
+                            "handler.generate_painted_images", return_value=[FAKE_IMAGE]
+                        ) as mock_gen,
+            patch("handler.upload_painted_images", side_effect=fake_upload),
+            patch("handler.update_job_status", side_effect=flaky_update),
+        ):
+            with pytest.raises(ClientError):
+                lambda_handler(_make_sqs_event(JOB_ID), None)
+            assert self._job_status(dynamodb) == JobStatus.IN_PROGRESS
 
-                                lambda_handler(_make_sqs_event(JOB_ID), None)
+            lambda_handler(_make_sqs_event(JOB_ID), None)
 
         assert mock_gen.call_count == 1
         assert self._job_status(dynamodb) == JobStatus.PAINTED
@@ -1958,11 +2054,13 @@ class TestLambdaRedelivery:
         _create_dynamo_table(dynamodb)
         _put_job(dynamodb, JobStatus.PAINTED)
 
-        with patch.dict(os.environ, env_vars):
-            with patch("handler.notify_guide_creation", side_effect=error):
-                with patch("handler.notify_result_failure") as mock_report:
-                    with pytest.raises((ClientError, BotoCoreError)):
-                        lambda_handler(_make_sqs_event(JOB_ID), None)
+        with (
+            patch.dict(os.environ, env_vars),
+            patch("handler.notify_guide_creation", side_effect=error),
+            patch("handler.notify_result_failure") as mock_report,
+            pytest.raises((ClientError, BotoCoreError)),
+        ):
+            lambda_handler(_make_sqs_event(JOB_ID), None)
 
         mock_report.assert_not_called()
         assert self._job_status(dynamodb) == JobStatus.PAINTED
@@ -1980,15 +2078,17 @@ class TestLambdaRedelivery:
         result_url = sqs.create_queue(QueueName="result-key")["QueueUrl"]
         env_vars["RESULT_QUEUE_URL"] = result_url
 
-        with patch.dict(os.environ, env_vars):
-            with patch("handler.download_reference_image", return_value=FAKE_IMAGE):
-                with patch("handler.fetch_prompt_from_s3", return_value=FAKE_PROMPT):
-                    with patch(
-                        "handler.generate_painted_images",
-                        side_effect=KeyError("OPENAI_API_KEY"),
-                    ):
-                        with pytest.raises(KeyError):
-                            lambda_handler(_make_sqs_event(JOB_ID), None)
+        with (
+            patch.dict(os.environ, env_vars),
+            patch("handler.download_reference_image", return_value=FAKE_IMAGE),
+            patch("handler.fetch_prompt_from_s3", return_value=FAKE_PROMPT),
+            patch(
+                            "handler.generate_painted_images",
+                            side_effect=KeyError("OPENAI_API_KEY"),
+                        ),
+            pytest.raises(KeyError),
+        ):
+            lambda_handler(_make_sqs_event(JOB_ID), None)
 
         assert self._job_status(dynamodb) == JobStatus.IN_PROGRESS
         assert self._queue_bodies(result_url) == []
@@ -2004,8 +2104,10 @@ class TestLambdaRedelivery:
         env_vars.pop("GUIDE_CREATION_QUEUE_URL")
         monkeypatch.delenv("GUIDE_CREATION_QUEUE_URL", raising=False)
 
-        with patch.dict(os.environ, env_vars):
-            with pytest.raises(KeyError, match="GUIDE_CREATION_QUEUE_URL"):
-                lambda_handler(_make_sqs_event(JOB_ID), None)
+        with (
+            patch.dict(os.environ, env_vars),
+            pytest.raises(KeyError, match="GUIDE_CREATION_QUEUE_URL"),
+        ):
+            lambda_handler(_make_sqs_event(JOB_ID), None)
 
         assert self._job_status(dynamodb) == JobStatus.PAINTED

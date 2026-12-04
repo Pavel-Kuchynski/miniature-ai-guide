@@ -4,7 +4,8 @@ name: PR Unit Tests
 # frontend lint, format check and test suite on every pull request targeting
 # main, or on demand via workflow_dispatch. New backend/<module>/ directories
 # are picked up automatically as long as they contain a tests/ folder — no
-# workflow changes needed to extend coverage.
+# workflow changes needed to extend backend coverage. infra/ is gated by
+# infra_ci.yml, and Python and workflow linting by lint.yml.
 on:
   pull_request:
     branches:
@@ -89,7 +90,7 @@ jobs:
       - name: Set up Node.js
         uses: actions/setup-node@v4
         with:
-          node-version: "20"
+          node-version: "24"
 
       - name: Install frontend dependencies
         working-directory: frontend

@@ -58,7 +58,7 @@ Read the module README before changing a module.
 ## Prerequisites
 
 - Python 3.12 (backend; used by CI)
-- Node.js 20 and npm (frontend; the frontend README states 18+ as the minimum)
+- Node.js 24 and npm (frontend; the frontend README names the older lines that also work)
 - AWS account with the serverless resources (API Gateway, Cognito, S3, DynamoDB, SQS,
   Secrets Manager, Bedrock) — infrastructure is not defined in this repository
 
@@ -99,10 +99,12 @@ GitHub Actions in `.github/workflows/`:
 - `run_unit_tests.yml` runs every backend module's tests and the frontend tests on pull
   requests to `main`. New `backend/<module>/` directories with a `tests/` folder are picked up
   automatically.
+- `lint.yml` runs `ruff check backend infra` (config in `ruff.toml`) and `actionlint` on the
+  workflows on pull requests to `main`.
 - `deploy_*.yml` deploy each Lambda, and `deploy-frontend.yml` publishes the frontend to S3.
 - `infra_ci.yml` checks the CDK app in `infra/` on pull requests that touch it: it runs the tests,
   runs `cdk synth` and, once the AWS account is set up, prints `cdk diff` in the job log. See
   `infra/README.md`.
 
-IAM roles and permissions are described in `docs/IAM-PERMISSIONS-AMD-ROLES.md`; S3 CORS for
+IAM roles and permissions are described in `docs/IAM-PERMISSIONS-AND-ROLES.md`; S3 CORS for
 the result bucket is in `docs/s3-cors-setup.md`.

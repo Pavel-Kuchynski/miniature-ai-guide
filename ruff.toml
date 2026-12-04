@@ -1,0 +1,27 @@
+# Ruff config for backend/ and infra/. CI runs `ruff check backend infra` (see .github/workflows/lint.yml).
+# No `select`: ruff's default rule set for the version pinned in lint.yml applies.
+# Raising the pin can change the rule set, so re-check the findings when you do.
+target-version = "py312"
+
+# CDK synth output, if present locally.
+extend-exclude = ["infra/cdk.out"]
+
+# Lambda modules import their siblings as flat top-level names (`import handler`), so each module
+# directory is a source root; without this `I001` treats those imports as third party.
+src = [
+    "backend/bedrock",
+    "backend/close_connection",
+    "backend/lambda_upload",
+    "backend/open_connection",
+    "backend/paint",
+    "backend/result",
+    "backend/start_job",
+    "backend/upload-confirmation",
+    "infra",
+]
+
+[lint.per-file-ignores]
+# N999: the deployed directory is `backend/upload-confirmation` (hyphen, fixed by the Lambda and
+# its deploy workflow), so the package name of these two `__init__.py` files cannot be renamed.
+"backend/upload-confirmation/__init__.py" = ["N999"]
+"backend/upload-confirmation/tests/__init__.py" = ["N999"]

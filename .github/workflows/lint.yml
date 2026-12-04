@@ -1,0 +1,60 @@
+name: Lint
+
+# Static checks that need no AWS access: ruff on the Python code (backend/ and
+# infra/, rules and target version in ruff.toml) and actionlint on the GitHub
+# workflows. Runs on every pull request targeting main, or on demand via
+# workflow_dispatch. Tool versions are pinned: raising the ruff pin can change
+# its default rule set.
+on:
+  pull_request:
+    branches:
+      - main
+    types:
+      - opened
+      - synchronize
+      - reopened
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  python-lint:
+    name: Lint Python (ruff)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install ruff
+        run: |
+          python -m pip install --upgrade pip
+          pip install ruff==0.17.6
+
+      - name: Run ruff
+        run: ruff check backend infra
+
+  workflow-lint:
+    name: Lint workflows (actionlint)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install actionlint
+        run: |
+          python -m pip install --upgrade pip
+          pip install actionlint-py==1.7.12.25
+
+      - name: Run actionlint
+        run: actionlint

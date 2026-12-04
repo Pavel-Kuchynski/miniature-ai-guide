@@ -99,8 +99,8 @@ Lambda returns no response body, so nothing is returned to a client.
 
 Clients are created by two cached factories in `handler.py`, so warm invocations reuse them.
 
-- `_get_client(service_name)` is a `functools.lru_cache` keyed by service name (`s3`,
-  `dynamodb`, `sqs`). Helpers call it instead of `boto3.client(...)`.
+- `_get_client(service_name)` is a `functools.cache` (an unbounded `lru_cache`) keyed by service
+  name (`s3`, `dynamodb`, `sqs`). Helpers call it instead of `boto3.client(...)`.
 - `_get_bedrock_client(read_timeout_seconds)` is a separate `lru_cache`, because the
   Bedrock client needs `Config(read_timeout=..., retries=...)`. The timeout comes from
   `BEDROCK_READ_TIMEOUT_SECONDS`, which is read at call time, so it cannot be fixed in the

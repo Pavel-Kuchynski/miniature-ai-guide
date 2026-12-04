@@ -6,7 +6,8 @@ and duplicate calls return the existing item without overwriting.
 """
 
 import datetime
-from typing import Any, Dict, Iterator
+from collections.abc import Iterator
+from typing import Any, ClassVar
 from unittest.mock import patch
 
 import boto3
@@ -26,7 +27,7 @@ OTHER_USER_ID = "ffffffff-1111-4222-8333-444444444444"
 class TestPutJobItem:
     """Tests for the `put_job_item` DynamoDB write helper."""
 
-    IMAGE_URLS = [f"s3://{BUCKET_NAME}/uploads/{JOB_ID}/a.png"]
+    IMAGE_URLS: ClassVar[list[str]] = [f"s3://{BUCKET_NAME}/uploads/{JOB_ID}/a.png"]
 
     @pytest.fixture(autouse=True)
     def _mocked_table(self, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
@@ -46,7 +47,7 @@ class TestPutJobItem:
             self.dynamodb_client = dynamodb_client
             yield
 
-    def _get_raw_item(self, job_id: str) -> Dict[str, Any]:
+    def _get_raw_item(self, job_id: str) -> dict[str, Any]:
         """Fetch the raw (low-level, typed-attribute) item for a job id."""
         response = self.dynamodb_client.get_item(
             TableName=TABLE_NAME, Key={"jobId": {"S": job_id}}

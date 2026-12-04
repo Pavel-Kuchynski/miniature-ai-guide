@@ -8,8 +8,8 @@ grows, but keep new code framework-free unless that decision is revisited.
 
 ## Prerequisites
 
-- Node.js 20.19+ (or 22.12+) and npm. CI (`.github/workflows/deploy-frontend.yml`,
-  `run_unit_tests.yml`) runs Node 20.
+- Node.js 24 and npm (what CI uses: `.github/workflows/deploy-frontend.yml`,
+  `run_unit_tests.yml`). Older lines also work: 20.19+, or 22.13+ (jsdom needs 22.13 on the 22 line).
 
 ## Setup
 
@@ -118,9 +118,9 @@ double quotes, trailing commas everywhere); `.prettierignore` skips `dist`, `cov
 The `frontend-test` job of `run_unit_tests.yml` runs `npm run lint` and `npm run format:check`
 before the tests, and fails the pull request on any violation.
 
-On Windows with `core.autocrlf=true`, files in the working tree may be checked out as CRLF,
-and then `format:check` reports every file. `npm run format` rewrites them to LF, and git
-normalizes the line endings on commit.
+The root `.gitattributes` (`* text=auto eol=lf`) keeps LF line endings in the working tree on
+every platform, so `format:check` needs no extra step after checkout. A working copy checked
+out before that file existed still has CRLF files until they are checked out again.
 
 ## Project structure
 

@@ -8,6 +8,7 @@ and that the handler module itself has no import issues.
 import sys
 from pathlib import Path
 
+
 def main() -> int:
     """Verify test suite."""
     module_root = Path(__file__).parent
@@ -25,7 +26,7 @@ def main() -> int:
         print(f"   - lambda_handler: {callable(handler.lambda_handler)}")
         print(f"   - JSONFormatter: {hasattr(handler, 'JSONFormatter')}")
         print(f"   - StructuredLoggerAdapter: {hasattr(handler, 'StructuredLoggerAdapter')}")
-    except Exception as e:
+    except Exception as e:  # noqa: BLE001 - helper script reports any import failure
         print(f"   ✗ Failed to import handler: {e}")
         return 1
 
@@ -33,10 +34,10 @@ def main() -> int:
     print("\n2. Checking tests/conftest.py...")
     try:
         sys.path.insert(0, str(module_root / "tests"))
-        import conftest
+        import conftest  # noqa: F401 - the import itself is the check
         print("   ✓ conftest module imported successfully")
-        print(f"   - Fixtures defined: aws_credentials, s3_bucket, dynamodb_table, etc.")
-    except Exception as e:
+        print("   - Fixtures defined: aws_credentials, s3_bucket, dynamodb_table, etc.")
+    except Exception as e:  # noqa: BLE001 - helper script reports any import failure
         print(f"   ✗ Failed to import conftest: {e}")
         return 1
 
@@ -52,9 +53,9 @@ def main() -> int:
 
     for test_file in test_files:
         try:
-            module = __import__(f"tests.{test_file}", fromlist=[test_file])
+            __import__(f"tests.{test_file}", fromlist=[test_file])
             print(f"   ✓ {test_file}.py imported successfully")
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - helper script reports any import failure
             print(f"   ✗ Failed to import {test_file}: {e}")
             return 1
 
