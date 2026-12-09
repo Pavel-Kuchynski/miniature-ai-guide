@@ -17,9 +17,9 @@ name: Infra CI
 #                   secrets), or the secret CDK_DIFF_ROLE_ARN is unset
 #                   (account not bootstrapped yet). It prints a notice and
 #                   skips every later step. Once the gate is open it fails
-#                   if AWS_REGION is unset, if the account ID cannot be
-#                   derived from the role ARN, or if `cdk diff` itself
-#                   fails.
+#                   if AWS_REGION or FRONTEND_ORIGIN is unset, if the
+#                   account ID cannot be derived from the role ARN, or if
+#                   `cdk diff` itself fails.
 #
 # --- Required GitHub configuration ------------------------------------------
 #   Used by the diff job only:
@@ -31,6 +31,10 @@ name: Infra CI
 #                           step runs. Absent for fork PRs; leave it unset
 #                           to skip the diff job's work.
 #     - variable AWS_REGION   target region (not sensitive)
+#     - variable FRONTEND_ORIGIN   CloudFront origin of the frontend, for
+#                           example https://<distribution>.cloudfront.net
+#                           (not sensitive: a public URL, but kept in a
+#                           variable, not in code)
 #   Why a secret: GitHub prints a step's env and with values in the step
 #   header before an ::add-mask:: can take effect, so a variable value
 #   would show in plain text in the public log. Secrets show as ***.
@@ -97,6 +101,7 @@ jobs:
           # Placeholder values: synth needs no real account.
           AWS_ACCOUNT_ID: "123456789012"
           AWS_REGION: eu-west-1
+          FRONTEND_ORIGIN: https://example.cloudfront.net
         run: pytest infra/tests
 
       - name: Synthesise the CDK app
@@ -105,6 +110,7 @@ jobs:
           # Placeholder values: synth needs no real account.
           AWS_ACCOUNT_ID: "123456789012"
           AWS_REGION: eu-west-1
+          FRONTEND_ORIGIN: https://example.cloudfront.net
         run: cdk synth
 
   diff:
@@ -153,6 +159,7 @@ jobs:
         if: steps.gate.outputs.enabled == 'true'
         env:
           REGION: ${{ vars.AWS_REGION }}
+          FRONTEND_ORIGIN_VALUE: ${{ vars.FRONTEND_ORIGIN }}
         run: |
           # AWS_ACCOUNT_ID comes from the gate step through GITHUB_ENV.
           # Only report that it is empty, never its value.
@@ -162,6 +169,10 @@ jobs:
           fi
           if [ -z "${REGION}" ]; then
             echo "::error::Repo variable AWS_REGION is not set."
+            exit 1
+          fi
+          if [ -z "${FRONTEND_ORIGIN_VALUE}" ]; then
+            echo "::error::Repo variable FRONTEND_ORIGIN is not set."
             exit 1
           fi
 
@@ -205,4 +216,5 @@ jobs:
         env:
           # AWS_ACCOUNT_ID is already set by the gate step (GITHUB_ENV).
           AWS_REGION: ${{ vars.AWS_REGION }}
+          FRONTEND_ORIGIN: ${{ vars.FRONTEND_ORIGIN }}
         run: cdk diff

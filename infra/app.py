@@ -21,6 +21,8 @@ def build_app(context: dict[str, Any] | None = None) -> cdk.App:
     FoundationStack(
         app,
         f"miniature-ai-{config.stage}-foundation",
+        name_prefix=f"miniature-ai-{config.stage}",
+        frontend_origin=config.frontend_origin,
         env=cdk.Environment(account=config.account, region=config.region),
     )
     return app

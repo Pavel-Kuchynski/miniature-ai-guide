@@ -1,1 +1,3 @@
 * text=auto eol=lf
+# The seed files are copied to a bucket byte for byte: keep their line endings.
+infra/assets/** -text
