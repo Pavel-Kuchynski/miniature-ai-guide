@@ -59,8 +59,9 @@ Read the module README before changing a module.
 
 - Python 3.12 (backend; used by CI)
 - Node.js 24 and npm (frontend; the frontend README names the older lines that also work)
-- AWS account with the serverless resources (API Gateway, Cognito, S3, DynamoDB, SQS,
-  Secrets Manager, Bedrock) — infrastructure is not defined in this repository
+- AWS account with the serverless resources. The jobs table, the S3 buckets and the SQS queues
+  are defined as code in `infra/` (not wired to the Lambdas yet); Cognito, API Gateway, the
+  Lambda functions, Secrets Manager and Bedrock are still set up by hand
 
 ## Development
 

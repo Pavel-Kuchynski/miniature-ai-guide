@@ -1,9 +1,10 @@
 # Infrastructure (AWS CDK)
 
-Python AWS CDK app for the miniature-ai-guide infrastructure. At this stage (story S1) it holds
-only the skeleton: one `dev` stage and an empty `FoundationStack`. The point is the process around
-it. Every later infrastructure story adds resources to the stack and is reviewed as a `cdk diff`
-on its pull request. The existing hand-made resources are not managed by this app yet.
+Python AWS CDK app for the miniature-ai-guide infrastructure. It has one `dev` stage and one
+`FoundationStack`, which defines the jobs table, four S3 buckets and three SQS queues with
+dead-letter queues, all under new names. Nothing is wired to them yet: the Lambdas keep using the
+existing hand-made resources, which this app does not manage. Every infrastructure story is
+reviewed as a `cdk diff` on its pull request.
 
 Nothing in this folder creates or changes AWS resources on its own. The account-side setup
 (bootstrap and two IAM roles) is done by hand, see "Account-side setup".
@@ -14,14 +15,31 @@ Each class lives in its own module.
 
 | Path | Contents |
 |---|---|
-| `app.py` | `build_app()`: reads the stage from the CDK context and creates the stack. Runs `build_app().synth()` only when executed as the `app` command of `cdk.json` |
-| `stage_config.py` | `StageConfig` (frozen dataclass: `stage`, `account`, `region`) and `load_stage_config(stage)` |
-| `foundation_stack.py` | `FoundationStack`, an empty `cdk.Stack` |
+| `app.py` | `build_app()`: reads the stage from the CDK context and creates the stack, passing it the name prefix `miniature-ai-<stage>` and the frontend origin. Runs `build_app().synth()` only when executed as the `app` command of `cdk.json` |
+| `stage_config.py` | `StageConfig` (frozen dataclass: `stage`, `account`, `region`, `frontend_origin`) and `load_stage_config(stage)` |
+| `foundation_stack.py` | `FoundationStack(scope, id, *, name_prefix, frontend_origin)`: the jobs table `<prefix>-jobs` (key `jobId`, index `connectionId-index`, TTL `ttl`, point-in-time recovery, retained), the buckets `<prefix>-uploads`, `-paint`, `-static` and `-frontend` (private, encrypted, SSL-only, retained; uploads expire after 1 day, paint after 3; CORS on uploads and paint), the queues `<prefix>-paint`, `-guide-creation` and `-result`, each with a `-dlq` queue, and one output per table, bucket and main queue name |
+| `assets/` | The seed files of the static bucket: `prompts/paint_images_prompt.txt`, `prompts/miniature-photo-to-rgb-prompt.md` and `vallejo/vallejo_colors.csv`. Copied byte for byte, see "Seed of the static bucket" |
 | `cdk.json` | `"app": "python app.py"`, the context value `"stage": "dev"` and the default feature flags written by `cdk init` |
 | `requirements.txt` | Exact pins of `aws-cdk-lib` and `constructs` |
 | `requirements-dev.txt` | `-r requirements.txt` and `pytest` |
 | `pytest.ini` | `pythonpath = .` so `pytest infra/tests` works from the repository root |
-| `tests/` | `test_stage_config.py`, `test_foundation_stack.py`, `test_app.py` |
+| `tests/` | `test_stage_config.py`; `test_foundation_stack.py` (assertions on the synthesised template: table, buckets, queues, outputs, names); `test_app.py` |
+
+### Seed of the static bucket
+
+`FoundationStack` fills the static bucket (`<prefix>-static`) from `infra/assets/` with a
+`BucketDeployment`. The folder is copied to the bucket root with no key prefix, so the keys are
+`prompts/paint_images_prompt.txt`, `prompts/miniature-photo-to-rgb-prompt.md` and
+`vallejo/vallejo_colors.csv`, the ones the backend reads. The deployment adds a helper Lambda, role
+and layer to the stack.
+
+- `.gitattributes` marks `infra/assets/** -text`. Without it Git would turn the CRLF line endings
+  of the CSV into LF on commit, and the bucket copy would no longer match the original. Do not
+  open and re-save these files in an editor. `git check-attr text <file>` must report `unset`.
+- A test compares the CSV's size and MD5 with the original bucket object.
+- `prune` is off: the deployment never deletes an object it did not upload. It overwrites the three
+  seeded keys when their content changes, so an edit made to them in the console is lost at the next
+  deploy.
 
 ## Configuration
 
@@ -33,6 +51,15 @@ Each class lives in its own module.
 - The account and region come from the environment variables `AWS_ACCOUNT_ID` and `AWS_REGION`,
   read when `load_stage_config` is called (not at import time). A missing variable raises
   `RuntimeError` that names it. There is no fallback.
+- The frontend origin (the CloudFront URL the browser app is served from, for example
+  `https://<distribution>.cloudfront.net`) comes from the required environment variable
+  `FRONTEND_ORIGIN`, read into `StageConfig.frontend_origin` when `load_stage_config` is called
+  (not at import time). A missing variable raises `RuntimeError` that names it. There is no
+  fallback. The value must be a bare origin: an `http` or `https` scheme and a host, with no path,
+  trailing slash, query or spaces, because S3 compares the origin as an exact string. Anything else
+  raises `RuntimeError` that names the variable. It is not sensitive, but it stays out of the code:
+  in CI the test and synth steps use the placeholder `https://example.cloudfront.net`, and the
+  `diff` job reads the repository variable `FRONTEND_ORIGIN`.
 - The stack id is `miniature-ai-<stage>-foundation`, so `miniature-ai-dev-foundation` today.
 
 ### GitHub repository secret and variables
@@ -55,14 +82,15 @@ derived from the secret and passed on through `GITHUB_ENV`.
 | Variable | Status | Purpose |
 |---|---|---|
 | `AWS_REGION` | used now | Target region. It already exists and is shared with the deploy workflows |
+| `FRONTEND_ORIGIN` | used now | CloudFront origin of the frontend (a public URL, not sensitive). Read only by the `diff` job; tests and synth use a placeholder. Must be created before the `diff` job can pass |
 | `COGNITO_USER_POOL_ID` | later stories | Existing Cognito user pool. Not read by the app yet |
 | `COGNITO_CLIENT_ID` | later stories | Existing Cognito app client. Not read by the app yet |
 | `OPENAI_SECRET_NAME` | later stories | Name of the Secrets Manager secret with the OpenAI key. Not read by the app yet |
 | `ALARM_EMAIL` | later stories | Address for alarm notifications. Not read by the app yet |
 
 `AWS_DEPLOY_ROLE_ARN` belongs to the existing `deploy_*.yml` and `deploy-frontend.yml` workflows
-and is unchanged by this work. The empty stack needs none of the "later stories" variables, so
-they are not created as variables yet.
+and is unchanged by this work. The stack needs none of the "later stories" variables, so they are
+not created as variables yet.
 
 ## Development
 
@@ -77,7 +105,7 @@ pip install -r infra/requirements-dev.txt
 pytest infra/tests
 ```
 
-The tests set their own fake account and region, so no AWS variables are needed.
+The tests set their own fake account, region and frontend origin, so no AWS variables are needed.
 
 ### Synthesise the template
 
@@ -87,15 +115,15 @@ at least as new as the `aws-cdk-lib` pin, so bump both together. Use that value 
 
 ```bash
 # from infra/, with the same virtual environment active (cdk.json runs `python app.py`)
-export AWS_ACCOUNT_ID=<account-id> AWS_REGION=<region>
+export AWS_ACCOUNT_ID=<account-id> AWS_REGION=<region> FRONTEND_ORIGIN=<frontend-origin>
 npm install -g aws-cdk@<pinned-version>
 cdk synth
 ```
 
-`cdk synth` needs no AWS credentials and no real account. Any dummy values for the two variables
-work, which is what CI does. The output goes to `infra/cdk.out/`, which is git-ignored. Do not run
-`cdk bootstrap`, `cdk deploy` or `cdk diff` against the shared account without the approval step
-described below.
+`cdk synth` needs no AWS credentials and no real account. Any dummy values for the three variables
+work (for the origin, `https://example.cloudfront.net`), which is what CI does. The output goes to
+`infra/cdk.out/`, which is git-ignored. Do not run `cdk bootstrap`, `cdk deploy` or `cdk diff`
+against the shared account without the approval step described below.
 
 ## CI: `infra_ci.yml`
 
@@ -104,7 +132,7 @@ or the workflow file, and on `workflow_dispatch`. Runs for the same ref cancel e
 
 | Job | What it does |
 |---|---|
-| `test-and-synth` | No AWS access and no OIDC token. Python 3.12, Node 24, installs `infra/requirements.txt` and `infra/requirements-dev.txt`, installs the pinned CLI, runs `pytest infra/tests` from the repository root and `cdk synth` in `infra/`. Both use dummy account and region values and no repository variables |
+| `test-and-synth` | No AWS access and no OIDC token. Python 3.12, Node 24, installs `infra/requirements.txt` and `infra/requirements-dev.txt`, installs the pinned CLI, runs `pytest infra/tests` from the repository root and `cdk synth` in `infra/`. Both use dummy account, region and frontend origin values and no repository variables |
 | `diff` | Runs after `test-and-synth`. Assumes the read-only role through OIDC and runs `cdk diff` |
 
 The first step of the `diff` job decides whether the later steps run, and prints a distinct notice
@@ -116,13 +144,13 @@ when it skips them. The job is green in these three skip cases:
   also empty for fork pull requests, which get no secrets).
 
 This keeps the gate green before the account side exists. Once the gate is open, the job can fail:
-a "Verify required configuration" step fails it with an error if `AWS_REGION` is unset or if the
-account ID cannot be read from the role ARN (a malformed secret), and it fails if `cdk diff` itself
-fails. When the gate opens, the same first step takes the account ID from the role ARN, masks both
-values and exports the account ID to the later steps through `GITHUB_ENV`, before any other step
-runs. Then the job checks out the code, installs only `infra/requirements.txt` (it runs
-no tests), installs the pinned CLI, assumes the role and runs `cdk diff`. Only the `diff` job gets
-`id-token: write`; the token has `contents: read` otherwise.
+a "Verify required configuration" step fails it with an error if `AWS_REGION` or `FRONTEND_ORIGIN`
+is unset or if the account ID cannot be read from the role ARN (a malformed secret), and it fails
+if `cdk diff` itself fails. When the gate opens, the same first step takes the account ID from the
+role ARN, masks both values and exports the account ID to the later steps through `GITHUB_ENV`,
+before any other step runs. Then the job checks out the code, installs only `infra/requirements.txt`
+(it runs no tests), installs the pinned CLI, assumes the role and runs `cdk diff`. Only the `diff`
+job gets `id-token: write`; the token has `contents: read` otherwise.
 
 Trust assumption. On a pull request from this repository, the `diff` job runs code from the pull
 request (the dependency install, `python app.py` and the edited workflow file itself) while it
@@ -162,8 +190,8 @@ the role summary.
 
 Checks behind the plan for later stories. They are recorded here with what was observed.
 
-- **The empty stack synthesises without Docker.** `cdk synth` of the `dev` stack exits 0 with the
-  pinned CLI and `aws-cdk-lib`, and `pytest infra/tests` passes (10 tests). `docker` is not
+- **S1 skeleton: the empty stack synthesises without Docker.** `cdk synth` of the `dev` stack exits
+  0 with the pinned CLI and `aws-cdk-lib`, and `pytest infra/tests` passes (10 tests). `docker` is not
   installed on the machine where this ran. The template holds only `CDKMetadata` and the
   `BootstrapVersion` parameter. The "Resources section must exist and be non-empty" warning seen
   when a bare stack was rendered with `Template.from_stack` did not appear on `cdk synth`, and
