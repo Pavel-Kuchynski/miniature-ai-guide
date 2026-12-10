@@ -17,9 +17,10 @@ name: Infra CI
 #                   secrets), or the secret CDK_DIFF_ROLE_ARN is unset
 #                   (account not bootstrapped yet). It prints a notice and
 #                   skips every later step. Once the gate is open it fails
-#                   if AWS_REGION or FRONTEND_ORIGIN is unset, if the
-#                   account ID cannot be derived from the role ARN, or if
-#                   `cdk diff` itself fails.
+#                   if AWS_REGION, FRONTEND_ORIGIN, COGNITO_USER_POOL_ID or
+#                   COGNITO_CLIENT_ID is unset, if the account ID cannot be
+#                   derived from the role ARN, or if `cdk diff` itself
+#                   fails.
 #
 # --- Required GitHub configuration ------------------------------------------
 #   Used by the diff job only:
@@ -35,6 +36,13 @@ name: Infra CI
 #                           example https://<distribution>.cloudfront.net
 #                           (not sensitive: a public URL, but kept in a
 #                           variable, not in code)
+#     - variable COGNITO_USER_POOL_ID   ID of the Cognito user pool the API
+#                           authorizer trusts, in the <region>_<id> form
+#     - variable COGNITO_CLIENT_ID   app client ID of that pool (the token
+#                           audience). Both are public in the frontend
+#                           source, so they are not masked: they show in
+#                           the diff log (the authorizer issuer URL holds
+#                           the pool ID)
 #   Why a secret: GitHub prints a step's env and with values in the step
 #   header before an ::add-mask:: can take effect, so a variable value
 #   would show in plain text in the public log. Secrets show as ***.
@@ -55,6 +63,10 @@ on:
       - reopened
     paths:
       - "infra/**"
+      # The Lambda assets of the API stack are built from these modules.
+      - "backend/lambda_upload/**"
+      - "backend/upload-confirmation/**"
+      - "backend/start_job/**"
       - ".github/workflows/infra_ci.yml"
   workflow_dispatch: {}
 
@@ -102,6 +114,8 @@ jobs:
           AWS_ACCOUNT_ID: "123456789012"
           AWS_REGION: eu-west-1
           FRONTEND_ORIGIN: https://example.cloudfront.net
+          COGNITO_USER_POOL_ID: eu-west-1_Placeholder
+          COGNITO_CLIENT_ID: placeholderclientid
         run: pytest infra/tests
 
       - name: Synthesise the CDK app
@@ -111,6 +125,8 @@ jobs:
           AWS_ACCOUNT_ID: "123456789012"
           AWS_REGION: eu-west-1
           FRONTEND_ORIGIN: https://example.cloudfront.net
+          COGNITO_USER_POOL_ID: eu-west-1_Placeholder
+          COGNITO_CLIENT_ID: placeholderclientid
         run: cdk synth
 
   diff:
@@ -160,6 +176,8 @@ jobs:
         env:
           REGION: ${{ vars.AWS_REGION }}
           FRONTEND_ORIGIN_VALUE: ${{ vars.FRONTEND_ORIGIN }}
+          USER_POOL_ID: ${{ vars.COGNITO_USER_POOL_ID }}
+          CLIENT_ID: ${{ vars.COGNITO_CLIENT_ID }}
         run: |
           # AWS_ACCOUNT_ID comes from the gate step through GITHUB_ENV.
           # Only report that it is empty, never its value.
@@ -173,6 +191,14 @@ jobs:
           fi
           if [ -z "${FRONTEND_ORIGIN_VALUE}" ]; then
             echo "::error::Repo variable FRONTEND_ORIGIN is not set."
+            exit 1
+          fi
+          if [ -z "${USER_POOL_ID}" ]; then
+            echo "::error::Repo variable COGNITO_USER_POOL_ID is not set."
+            exit 1
+          fi
+          if [ -z "${CLIENT_ID}" ]; then
+            echo "::error::Repo variable COGNITO_CLIENT_ID is not set."
             exit 1
           fi
 
@@ -217,4 +243,6 @@ jobs:
           # AWS_ACCOUNT_ID is already set by the gate step (GITHUB_ENV).
           AWS_REGION: ${{ vars.AWS_REGION }}
           FRONTEND_ORIGIN: ${{ vars.FRONTEND_ORIGIN }}
+          COGNITO_USER_POOL_ID: ${{ vars.COGNITO_USER_POOL_ID }}
+          COGNITO_CLIENT_ID: ${{ vars.COGNITO_CLIENT_ID }}
         run: cdk diff

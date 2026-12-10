@@ -1,6 +1,7 @@
 """Stage configuration for the CDK app."""
 
 import os
+import re
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
@@ -8,6 +9,10 @@ __all__ = ["ALLOWED_STAGES", "StageConfig", "load_stage_config"]
 
 ALLOWED_STAGES = ("dev",)
 ALLOWED_ORIGIN_SCHEMES = ("http", "https")
+# A Cognito user pool ID is the pool's region, "_", then letters and digits.
+USER_POOL_ID_PATTERN = re.compile(r"[a-z]{2}(?:-[a-z]+)+-\d+_[A-Za-z0-9]+")
+# A Cognito app client ID is letters and digits only.
+CLIENT_ID_PATTERN = re.compile(r"[A-Za-z0-9]+")
 
 
 @dataclass(frozen=True)
@@ -16,12 +21,16 @@ class StageConfig:
 
     The frontend_origin is the CloudFront origin (scheme and host) that
     the browser app is served from, used for the bucket CORS rules.
+    The Cognito user pool ID and app client ID identify the pool the
+    API authorizer trusts; the pool ID starts with the pool's region.
     """
 
     stage: str
     account: str
     region: str
     frontend_origin: str
+    cognito_user_pool_id: str
+    cognito_client_id: str
 
 
 def _read_required_variable(name: str) -> str:
@@ -48,6 +57,36 @@ def _is_bare_origin(value: str) -> bool:
     )
 
 
+def _read_non_empty_variable(name: str) -> str:
+    """Return the environment variable or raise if it is unset or blank."""
+    value = _read_required_variable(name)
+    if not value.strip():
+        raise RuntimeError(f"Environment variable {name} must not be empty")
+    return value
+
+
+def _read_user_pool_id() -> str:
+    """Return COGNITO_USER_POOL_ID or raise if it is not `<region>_<id>`."""
+    pool_id = _read_non_empty_variable("COGNITO_USER_POOL_ID")
+    if not USER_POOL_ID_PATTERN.fullmatch(pool_id):
+        raise RuntimeError(
+            "Environment variable COGNITO_USER_POOL_ID must have the form "
+            "<region>_<id>, for example eu-west-1_AbCdEfGhI"
+        )
+    return pool_id
+
+
+def _read_client_id() -> str:
+    """Return COGNITO_CLIENT_ID or raise if it is not letters and digits."""
+    client_id = _read_non_empty_variable("COGNITO_CLIENT_ID")
+    if not CLIENT_ID_PATTERN.fullmatch(client_id):
+        raise RuntimeError(
+            "Environment variable COGNITO_CLIENT_ID must contain only "
+            "letters and digits (no spaces, line breaks or hyphens)"
+        )
+    return client_id
+
+
 def _read_frontend_origin() -> str:
     """Return FRONTEND_ORIGIN or raise if it is not a bare origin."""
     origin = _read_required_variable("FRONTEND_ORIGIN")
@@ -64,14 +103,17 @@ def load_stage_config(stage: str | None) -> StageConfig:
     """Build the config for a stage from the process environment.
 
     The stage comes from the CDK context. The account, region and
-    frontend origin are read from AWS_ACCOUNT_ID, AWS_REGION and
-    FRONTEND_ORIGIN at call time.
+    frontend origin and the Cognito IDs are read from AWS_ACCOUNT_ID,
+    AWS_REGION, FRONTEND_ORIGIN, COGNITO_USER_POOL_ID and
+    COGNITO_CLIENT_ID at call time.
 
     Raises:
         ValueError: The stage is not one of ALLOWED_STAGES.
-        RuntimeError: AWS_ACCOUNT_ID, AWS_REGION or FRONTEND_ORIGIN is
-            not set, or FRONTEND_ORIGIN is not a bare origin (an http
-            or https scheme and a host, nothing else).
+        RuntimeError: A variable above is not set, FRONTEND_ORIGIN is
+            not a bare origin (an http or https scheme and a host,
+            nothing else), COGNITO_CLIENT_ID is empty or not only
+            letters and digits, or COGNITO_USER_POOL_ID is not in the
+            `<region>_<id>` form.
     """
     if stage not in ALLOWED_STAGES:
         raise ValueError(
@@ -83,4 +125,6 @@ def load_stage_config(stage: str | None) -> StageConfig:
         account=_read_required_variable("AWS_ACCOUNT_ID"),
         region=_read_required_variable("AWS_REGION"),
         frontend_origin=_read_frontend_origin(),
+        cognito_user_pool_id=_read_user_pool_id(),
+        cognito_client_id=_read_client_id(),
     )

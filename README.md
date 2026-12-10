@@ -60,8 +60,9 @@ Read the module README before changing a module.
 - Python 3.12 (backend; used by CI)
 - Node.js 24 and npm (frontend; the frontend README names the older lines that also work)
 - AWS account with the serverless resources. The jobs table, the S3 buckets and the SQS queues
-  are defined as code in `infra/` (not wired to the Lambdas yet); Cognito, API Gateway, the
-  Lambda functions, Secrets Manager and Bedrock are still set up by hand
+  are defined as code in `infra/`, together with the upload, upload-confirmation and start-job
+  Lambdas and an HTTP API in front of them (the frontend does not use it yet); Cognito, the
+  other Lambda functions, the WebSocket API, Secrets Manager and Bedrock are still set up by hand
 
 ## Development
 
@@ -103,8 +104,11 @@ GitHub Actions in `.github/workflows/`:
 - `lint.yml` runs `ruff check backend infra` (config in `ruff.toml`) and `actionlint` on the
   workflows on pull requests to `main`.
 - `deploy_*.yml` deploy each Lambda, and `deploy-frontend.yml` publishes the frontend to S3.
-- `infra_ci.yml` checks the CDK app in `infra/` on pull requests that touch it: it runs the tests,
-  runs `cdk synth` and, once the AWS account is set up, prints `cdk diff` in the job log. See
+- `infra_ci.yml` checks the CDK app in `infra/` on pull requests that touch it or the three backend
+  modules it packages (`lambda_upload`, `upload-confirmation`, `start_job`): it runs the tests,
+  runs `cdk synth` (which builds the Lambda assets with pip) and, once the AWS account is set up,
+  prints `cdk diff` in the job log. The `diff` job needs the repository variables
+  `COGNITO_USER_POOL_ID` and `COGNITO_CLIENT_ID` besides `AWS_REGION` and `FRONTEND_ORIGIN`. See
   `infra/README.md`.
 
 IAM roles and permissions are described in `docs/IAM-PERMISSIONS-AND-ROLES.md`; S3 CORS for

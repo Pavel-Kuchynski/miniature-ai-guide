@@ -4,6 +4,8 @@ from app import build_app
 
 FAKE_ACCOUNT = "123456789012"
 FAKE_REGION = "eu-west-1"
+# The empty list skips bundling, so no test runs pip.
+DEV_CONTEXT = {"stage": "dev", "aws:cdk:bundling-stacks": []}
 
 
 @pytest.fixture(autouse=True)
@@ -11,24 +13,68 @@ def fake_environment(monkeypatch):
     monkeypatch.setenv("AWS_ACCOUNT_ID", FAKE_ACCOUNT)
     monkeypatch.setenv("AWS_REGION", FAKE_REGION)
     monkeypatch.setenv("FRONTEND_ORIGIN", "https://example.cloudfront.net")
+    monkeypatch.setenv("COGNITO_USER_POOL_ID", "eu-west-1_Placeholder")
+    monkeypatch.setenv("COGNITO_CLIENT_ID", "placeholderclientid")
 
 
-def test_build_app_creates_dev_foundation_stack_when_stage_is_dev():
-    app = build_app({"stage": "dev"})
+def test_build_app_creates_foundation_and_api_stacks_when_stage_is_dev():
+    app = build_app(DEV_CONTEXT)
 
     stacks = app.synth().stacks
 
     assert [stack.stack_name for stack in stacks] == [
-        "miniature-ai-dev-foundation"
+        "miniature-ai-dev-foundation",
+        "miniature-ai-dev-api",
     ]
-    assert stacks[0].environment.account == FAKE_ACCOUNT
-    assert stacks[0].environment.region == FAKE_REGION
+    for stack in stacks:
+        assert stack.environment.account == FAKE_ACCOUNT
+        assert stack.environment.region == FAKE_REGION
+
+
+def test_build_app_makes_the_api_stack_depend_on_the_foundation_stack():
+    app = build_app(DEV_CONTEXT)
+
+    api_stack = app.synth().get_stack_by_name("miniature-ai-dev-api")
+
+    dependency_ids = [d.id for d in api_stack.dependencies]
+    assert "miniature-ai-dev-foundation" in dependency_ids
+
+
+def test_build_app_passes_the_cognito_ids_to_the_authorizer():
+    app = build_app(DEV_CONTEXT)
+
+    resources = (
+        app.synth()
+        .get_stack_by_name("miniature-ai-dev-api")
+        .template["Resources"]
+        .values()
+    )
+
+    configurations = [
+        r["Properties"]["JwtConfiguration"]
+        for r in resources
+        if r["Type"] == "AWS::ApiGatewayV2::Authorizer"
+    ]
+    assert configurations == [
+        {
+            "Audience": ["placeholderclientid"],
+            "Issuer": (
+                "https://cognito-idp.eu-west-1.amazonaws.com/"
+                "eu-west-1_Placeholder"
+            ),
+        }
+    ]
 
 
 def test_build_app_names_resources_from_stage_and_uses_frontend_origin():
-    app = build_app({"stage": "dev"})
+    app = build_app(DEV_CONTEXT)
 
-    resources = app.synth().stacks[0].template["Resources"].values()
+    resources = (
+        app.synth()
+        .get_stack_by_name("miniature-ai-dev-foundation")
+        .template["Resources"]
+        .values()
+    )
 
     table_names = [
         r["Properties"]["TableName"]
