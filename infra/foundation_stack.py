@@ -8,15 +8,14 @@ from aws_cdk import aws_dynamodb as dynamodb
 from aws_cdk import aws_s3 as s3
 from aws_cdk import aws_s3_deployment as s3_deployment
 from aws_cdk import aws_sqs as sqs
+
+from constants import CORS_MAX_AGE_SECONDS, LOCAL_FRONTEND_ORIGIN
 from constructs import Construct
 
 __all__ = ["FoundationStack"]
 
 # The files copied into the static bucket; the keys are the paths below it.
 SEED_ASSETS_DIR = Path(__file__).resolve().parent / "assets"
-
-# The origin of `npm run dev`; the CloudFront origin is passed in.
-LOCAL_FRONTEND_ORIGIN = "http://localhost:5173"
 
 # The consumer Lambdas time out at 600 s; the queue must hide a message
 # for longer, or a slow invocation would see it delivered a second time.
@@ -29,9 +28,6 @@ DLQ_RETENTION_DAYS = 14
 
 UPLOADS_EXPIRATION_DAYS = 1
 PAINT_EXPIRATION_DAYS = 3
-
-# Browser preflight cache, the value the existing CORS setup documents.
-CORS_MAX_AGE_SECONDS = 3000
 
 
 class FoundationStack(cdk.Stack):

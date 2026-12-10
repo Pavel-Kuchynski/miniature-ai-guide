@@ -1,10 +1,12 @@
 # Infrastructure (AWS CDK)
 
-Python AWS CDK app for the miniature-ai-guide infrastructure. It has one `dev` stage and one
-`FoundationStack`, which defines the jobs table, four S3 buckets and three SQS queues with
-dead-letter queues, all under new names. Nothing is wired to them yet: the Lambdas keep using the
-existing hand-made resources, which this app does not manage. Every infrastructure story is
-reviewed as a `cdk diff` on its pull request.
+Python AWS CDK app for the miniature-ai-guide infrastructure. It has one `dev` stage and two
+stacks. `FoundationStack` defines the jobs table, four S3 buckets and three SQS queues with
+dead-letter queues, all under new names. `ApiStack` adds three Lambdas (upload URL, upload
+confirmation, start job) behind an HTTP API with a JWT authorizer on the existing Cognito user
+pool; the start-job Lambda stops at the new paint queue, which has no consumer yet. The frontend
+and the other Lambdas keep using the existing hand-made resources, which this app does not manage.
+Every infrastructure story is reviewed as a `cdk diff` on its pull request.
 
 Nothing in this folder creates or changes AWS resources on its own. The account-side setup
 (bootstrap and two IAM roles) is done by hand, see "Account-side setup".
@@ -15,15 +17,18 @@ Each class lives in its own module.
 
 | Path | Contents |
 |---|---|
-| `app.py` | `build_app()`: reads the stage from the CDK context and creates the stack, passing it the name prefix `miniature-ai-<stage>` and the frontend origin. Runs `build_app().synth()` only when executed as the `app` command of `cdk.json` |
-| `stage_config.py` | `StageConfig` (frozen dataclass: `stage`, `account`, `region`, `frontend_origin`) and `load_stage_config(stage)` |
+| `app.py` | `build_app()`: reads the stage from the CDK context and creates the two stacks `miniature-ai-<stage>-foundation` and `miniature-ai-<stage>-api` (the second depends on the first and takes the jobs table, uploads bucket and paint queue from it), passing them the name prefix `miniature-ai-<stage>`, the frontend origin and the Cognito IDs. Runs `build_app().synth()` only when executed as the `app` command of `cdk.json` |
+| `stage_config.py` | `StageConfig` (frozen dataclass: `stage`, `account`, `region`, `frontend_origin`, `cognito_user_pool_id`, `cognito_client_id`) and `load_stage_config(stage)` |
+| `constants.py` | Values both stacks use: the local development origin `http://localhost:5173` and the CORS preflight cache time (3000 s), so the bucket and API CORS lists cannot drift |
+| `constructs/python_lambda.py` | `PythonLambda(scope, id, *, source_dir, environment)`: a Python 3.12 function (15 s timeout, 256 MB) with its own log group (one month retention) and its own role (no managed policy, only log writes to that group). The asset is built by local pip bundling, see "Lambda packaging without Docker". The folder has no `__init__.py` on purpose (it would shadow the PyPI `constructs` package) |
+| `api_stack.py` | `ApiStack(scope, id, *, name_prefix, stage_name, frontend_origin, cognito_user_pool_id, cognito_client_id, jobs_table, uploads_bucket, paint_queue)`: the three Lambdas with their roles, the HTTP API `<prefix>-api` with one stage named after the stage (`dev`), the JWT authorizer, the three routes and the output `ApiUrl`. See "API stack" |
 | `foundation_stack.py` | `FoundationStack(scope, id, *, name_prefix, frontend_origin)`: the jobs table `<prefix>-jobs` (key `jobId`, index `connectionId-index`, TTL `ttl`, point-in-time recovery, retained), the buckets `<prefix>-uploads`, `-paint`, `-static` and `-frontend` (private, encrypted, SSL-only, retained; uploads expire after 1 day, paint after 3; CORS on uploads and paint), the queues `<prefix>-paint`, `-guide-creation` and `-result`, each with a `-dlq` queue, and one output per table, bucket and main queue name |
 | `assets/` | The seed files of the static bucket: `prompts/paint_images_prompt.txt`, `prompts/miniature-photo-to-rgb-prompt.md` and `vallejo/vallejo_colors.csv`. Copied byte for byte, see "Seed of the static bucket" |
 | `cdk.json` | `"app": "python app.py"`, the context value `"stage": "dev"` and the default feature flags written by `cdk init` |
 | `requirements.txt` | Exact pins of `aws-cdk-lib` and `constructs` |
 | `requirements-dev.txt` | `-r requirements.txt` and `pytest` |
 | `pytest.ini` | `pythonpath = .` so `pytest infra/tests` works from the repository root |
-| `tests/` | `test_stage_config.py`; `test_foundation_stack.py` (assertions on the synthesised template: table, buckets, queues, outputs, names); `test_app.py` |
+| `tests/` | `test_stage_config.py`; `test_foundation_stack.py` (assertions on the synthesised template: table, buckets, queues, outputs, names); `test_python_lambda.py` (the construct and the bundling helper, with `subprocess.run` faked); `test_api_stack.py` (routes, authorizer, CORS, stage, environment and role statements of the three functions); `test_app.py` |
 
 ### Seed of the static bucket
 
@@ -40,6 +45,45 @@ and layer to the stack.
 - `prune` is off: the deployment never deletes an object it did not upload. It overwrites the three
   seeded keys when their content changes, so an edit made to them in the console is lost at the next
   deploy.
+
+## API stack
+
+`ApiStack` (`miniature-ai-<stage>-api`) runs the code of `backend/lambda_upload`,
+`backend/upload-confirmation` and `backend/start_job` as CDK-managed functions. The hand-made API
+and functions are untouched, and so is the frontend: it keeps pointing at the hand-made API until a
+later story switches it over. To try the new API, put its URL into a local, git-ignored
+`frontend/.env.local` (see `frontend/README.md`).
+
+- **API.** An HTTP API `<prefix>-api` with no default stage and one stage named after the stage
+  (`dev`), so the URL is `https://<api-id>.execute-api.<region>.amazonaws.com/dev`. The stack
+  output `ApiUrl` holds it, without a trailing slash.
+- **Routes.** `POST /upload-urls` (upload URL), `PUT /jobs` (upload confirmation) and
+  `POST /jobs/{jobId}/instruction` (start job). Each uses payload format 2.0 (the handlers read the
+  claims from `requestContext.authorizer.jwt.claims`) and the one JWT authorizer. There is no
+  `$default` route.
+- **Authorizer.** Issuer `https://cognito-idp.<pool-region>.amazonaws.com/<user-pool-id>`, audience
+  the app client ID. The pool region is the part of the pool ID before `_`, so it need not equal
+  the stack region. The authorizer only proves who the caller is; the handlers still check that the
+  job belongs to the caller.
+- **CORS.** Allowed origins are the frontend origin and `http://localhost:5173`; methods `POST`,
+  `PUT` and `OPTIONS`; headers `Authorization` and `Content-Type`; max age 3000 s. With CORS
+  configured, API Gateway answers the browser preflight itself, without a JWT, and ignores the CORS
+  headers the Lambdas return.
+- **Wiring.** The stack takes the jobs table, the uploads bucket and the paint queue from
+  `FoundationStack` as arguments. CDK therefore adds export outputs to `FoundationStack` (they
+  show up in its `cdk diff`), and the foundation stack cannot be deleted or have those three
+  resources replaced while the API stack uses them.
+- **Roles.** Each function has its own role with no managed policy. Every role may write to the log
+  group of its own function (`logs:CreateLogStream`, `logs:PutLogEvents`), plus:
+
+| Function | Environment variables | Role statements |
+|---|---|---|
+| `lambda_upload` | `UPLOAD_BUCKET_NAME` | `s3:PutObject` on `<uploads-bucket>/uploads/*` (the presigned PUT is signed with this role) |
+| `upload-confirmation` | `UPLOAD_BUCKET_NAME`, `JOBS_TABLE_NAME` | `s3:ListBucket` on the uploads bucket, only for the prefix `uploads/*`; `dynamodb:PutItem` and `dynamodb:GetItem` on the jobs table |
+| `start_job` | `UPLOAD_BUCKET_NAME`, `JOBS_TABLE_NAME`, `PAINT_QUEUE_URL` | `s3:ListBucket` as above; `dynamodb:GetItem` and `dynamodb:UpdateItem` on the jobs table; `sqs:SendMessage` on the paint queue |
+
+The buckets and queues use S3 and SQS managed encryption, so the roles need no KMS permission. The
+tests compare each statement list exactly, so a new action has to be added on purpose.
 
 ## Configuration
 
@@ -60,7 +104,14 @@ and layer to the stack.
   raises `RuntimeError` that names the variable. It is not sensitive, but it stays out of the code:
   in CI the test and synth steps use the placeholder `https://example.cloudfront.net`, and the
   `diff` job reads the repository variable `FRONTEND_ORIGIN`.
-- The stack id is `miniature-ai-<stage>-foundation`, so `miniature-ai-dev-foundation` today.
+- The Cognito user pool ID and app client ID come from the required environment variables
+  `COGNITO_USER_POOL_ID` and `COGNITO_CLIENT_ID`, read into `StageConfig` when `load_stage_config`
+  is called, like the others. A missing or empty value raises `RuntimeError` that names the
+  variable, and so does a pool ID that is not in the `<region>_<id>` form. The IDs are not secrets
+  (the frontend ships them), but they stay out of the code and the docs: CI uses placeholders in
+  the test and synth steps, and the `diff` job reads the repository variables.
+- The stack ids are `miniature-ai-<stage>-foundation` and `miniature-ai-<stage>-api`, so
+  `miniature-ai-dev-foundation` and `miniature-ai-dev-api` today.
 
 ### GitHub repository secret and variables
 
@@ -83,13 +134,16 @@ derived from the secret and passed on through `GITHUB_ENV`.
 |---|---|---|
 | `AWS_REGION` | used now | Target region. It already exists and is shared with the deploy workflows |
 | `FRONTEND_ORIGIN` | used now | CloudFront origin of the frontend (a public URL, not sensitive). Read only by the `diff` job; tests and synth use a placeholder. Must be created before the `diff` job can pass |
-| `COGNITO_USER_POOL_ID` | later stories | Existing Cognito user pool. Not read by the app yet |
-| `COGNITO_CLIENT_ID` | later stories | Existing Cognito app client. Not read by the app yet |
+| `COGNITO_USER_POOL_ID` | used now | Existing Cognito user pool the API authorizer trusts, in the `<region>_<id>` form. Read only by the `diff` job; tests and synth use a placeholder. Must be created before the `diff` job can pass |
+| `COGNITO_CLIENT_ID` | used now | Existing Cognito app client (the token audience), letters and digits only: a space, line break or hyphen fails the config check, and the error does not print the value. Read only by the `diff` job; tests and synth use a placeholder. Must be created before the `diff` job can pass |
 | `OPENAI_SECRET_NAME` | later stories | Name of the Secrets Manager secret with the OpenAI key. Not read by the app yet |
 | `ALARM_EMAIL` | later stories | Address for alarm notifications. Not read by the app yet |
 
+The values of both Cognito variables show in the public `cdk diff` log (the authorizer issuer URL
+holds the pool ID). That is accepted: they are already public in the frontend source.
+
 `AWS_DEPLOY_ROLE_ARN` belongs to the existing `deploy_*.yml` and `deploy-frontend.yml` workflows
-and is unchanged by this work. The stack needs none of the "later stories" variables, so they are
+and is unchanged by this work. The stacks need none of the "later stories" variables, so they are
 not created as variables yet.
 
 ## Development
@@ -105,7 +159,9 @@ pip install -r infra/requirements-dev.txt
 pytest infra/tests
 ```
 
-The tests set their own fake account, region and frontend origin, so no AWS variables are needed.
+The tests set their own fake account, region, frontend origin and Cognito IDs, so no AWS variables
+are needed. They also pass the CDK context `aws:cdk:bundling-stacks: []`, so no test runs pip: only
+the bundling helper is tested, with `subprocess.run` faked. The real bundling runs in `cdk synth`.
 
 ### Synthesise the template
 
@@ -116,24 +172,30 @@ at least as new as the `aws-cdk-lib` pin, so bump both together. Use that value 
 ```bash
 # from infra/, with the same virtual environment active (cdk.json runs `python app.py`)
 export AWS_ACCOUNT_ID=<account-id> AWS_REGION=<region> FRONTEND_ORIGIN=<frontend-origin>
+export COGNITO_USER_POOL_ID=<user-pool-id> COGNITO_CLIENT_ID=<app-client-id>
 npm install -g aws-cdk@<pinned-version>
 cdk synth
 ```
 
-`cdk synth` needs no AWS credentials and no real account. Any dummy values for the three variables
-work (for the origin, `https://example.cloudfront.net`), which is what CI does. The output goes to
-`infra/cdk.out/`, which is git-ignored. Do not run `cdk bootstrap`, `cdk deploy` or `cdk diff`
+`cdk synth` needs no AWS credentials and no real account. Any dummy values for the five variables
+work (for the origin, `https://example.cloudfront.net`; for the pool ID, any
+`<region>_<letters>` value), which is what CI does. Synth also builds the three Lambda assets: it
+runs `pip install` for each module's `requirements.txt`, so it needs `pip` and network access, and
+takes longer than the tests. It needs no Docker. The output goes to `infra/cdk.out/`, which is
+git-ignored. Do not run `cdk bootstrap`, `cdk deploy` or `cdk diff`
 against the shared account without the approval step described below.
 
 ## CI: `infra_ci.yml`
 
-`.github/workflows/infra_ci.yml` ("Infra CI") runs on pull requests to `main` that touch `infra/**`
-or the workflow file, and on `workflow_dispatch`. Runs for the same ref cancel each other.
+`.github/workflows/infra_ci.yml` ("Infra CI") runs on pull requests to `main` that touch `infra/**`,
+the three backend modules the API stack packages (`backend/lambda_upload/**`,
+`backend/upload-confirmation/**`, `backend/start_job/**`) or the workflow file, and on
+`workflow_dispatch`. Runs for the same ref cancel each other.
 
 | Job | What it does |
 |---|---|
-| `test-and-synth` | No AWS access and no OIDC token. Python 3.12, Node 24, installs `infra/requirements.txt` and `infra/requirements-dev.txt`, installs the pinned CLI, runs `pytest infra/tests` from the repository root and `cdk synth` in `infra/`. Both use dummy account, region and frontend origin values and no repository variables |
-| `diff` | Runs after `test-and-synth`. Assumes the read-only role through OIDC and runs `cdk diff` |
+| `test-and-synth` | No AWS access and no OIDC token. Python 3.12, Node 24, installs `infra/requirements.txt` and `infra/requirements-dev.txt`, installs the pinned CLI, runs `pytest infra/tests` from the repository root and `cdk synth` in `infra/`. Both use dummy account, region, frontend origin and Cognito values and no repository variables. `cdk synth` runs the real pip bundling of the three Lambda assets |
+| `diff` | Runs after `test-and-synth`. Assumes the read-only role through OIDC and runs `cdk diff`, which bundles the assets the same way (it needs `pip` and network access on the runner) |
 
 The first step of the `diff` job decides whether the later steps run, and prints a distinct notice
 when it skips them. The job is green in these three skip cases:
@@ -144,9 +206,9 @@ when it skips them. The job is green in these three skip cases:
   also empty for fork pull requests, which get no secrets).
 
 This keeps the gate green before the account side exists. Once the gate is open, the job can fail:
-a "Verify required configuration" step fails it with an error if `AWS_REGION` or `FRONTEND_ORIGIN`
-is unset or if the account ID cannot be read from the role ARN (a malformed secret), and it fails
-if `cdk diff` itself fails. When the gate opens, the same first step takes the account ID from the
+a "Verify required configuration" step fails it with an error if `AWS_REGION`, `FRONTEND_ORIGIN`,
+`COGNITO_USER_POOL_ID` or `COGNITO_CLIENT_ID` is unset or if the account ID cannot be read from the
+role ARN (a malformed secret), and it fails if `cdk diff` itself fails. When the gate opens, the same first step takes the account ID from the
 role ARN, masks both values and exports the account ID to the later steps through `GITHUB_ENV`,
 before any other step runs. Then the job checks out the code, installs only `infra/requirements.txt`
 (it runs no tests), installs the pinned CLI, assumes the role and runs `cdk diff`. Only the `diff`
@@ -211,9 +273,15 @@ Checks behind the plan for later stories. They are recorded here with what was o
   [`cdk import` reference](https://docs.aws.amazon.com/cdk/v2/guide/ref-cli-cmd-import.html).
 - **Lambda packaging without Docker.** Do not use `PythonFunction` (the experimental
   `aws-lambda-python-alpha` module): it needs Docker to bundle dependencies. Use
-  `lambda_.Code.from_asset` on a directory built beforehand with the recipe the existing deploy
-  workflows already use: `pip install -r requirements.txt -t . --platform manylinux2014_x86_64
-  --implementation cp --python-version 3.12 --only-binary=:all:` (see
-  `.github/workflows/deploy_paint_lambda.yml`). The Lambdas depend on compiled wheels, which this
-  recipe fetches for Linux. This is the recommended approach for S2 and later. It was not exercised
-  in this story, because the stack is empty.
+  `lambda_.Code.from_asset` with local bundling and the recipe the existing deploy workflows
+  already use: `pip install -r requirements.txt -t . --platform manylinux2014_x86_64
+  --implementation cp --python-version 3.12 --only-binary=:all: --upgrade` (see
+  `.github/workflows/deploy_paint_lambda.yml`; the CDK build adds `--no-compile`, so the asset holds
+  no `.pyc` files of the interpreter that runs the synth). The Lambdas may depend on compiled wheels, which
+  this recipe fetches for Linux. `PythonLambda` does this: a local bundling step copies the module
+  source (without `tests/`, `README.md`, `requirements*.txt` and caches) and runs the pip command
+  above into the asset folder. The `image` that the CDK bundling options require is never pulled,
+  because the local step always succeeds or raises. Its first real run is the `cdk synth` of the
+  API stack story; the unit tests do not run pip, so only the CI synth proves this path.
+  Note that every module's own `requirements.txt` is installed as it is, so `lambda_upload` also
+  ships `boto3-stubs`.

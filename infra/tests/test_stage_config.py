@@ -5,6 +5,8 @@ from stage_config import StageConfig, load_stage_config
 FAKE_ACCOUNT = "123456789012"
 FAKE_REGION = "eu-west-1"
 FAKE_FRONTEND_ORIGIN = "https://example.cloudfront.net"
+FAKE_USER_POOL_ID = "eu-west-1_Placeholder"
+FAKE_CLIENT_ID = "placeholderclientid"
 
 
 @pytest.fixture(autouse=True)
@@ -12,6 +14,8 @@ def fake_environment(monkeypatch):
     monkeypatch.setenv("AWS_ACCOUNT_ID", FAKE_ACCOUNT)
     monkeypatch.setenv("AWS_REGION", FAKE_REGION)
     monkeypatch.setenv("FRONTEND_ORIGIN", FAKE_FRONTEND_ORIGIN)
+    monkeypatch.setenv("COGNITO_USER_POOL_ID", FAKE_USER_POOL_ID)
+    monkeypatch.setenv("COGNITO_CLIENT_ID", FAKE_CLIENT_ID)
 
 
 def test_load_stage_config_returns_config_when_stage_is_dev():
@@ -22,7 +26,100 @@ def test_load_stage_config_returns_config_when_stage_is_dev():
         account=FAKE_ACCOUNT,
         region=FAKE_REGION,
         frontend_origin=FAKE_FRONTEND_ORIGIN,
+        cognito_user_pool_id=FAKE_USER_POOL_ID,
+        cognito_client_id=FAKE_CLIENT_ID,
     )
+
+
+def test_load_stage_config_reads_cognito_ids_from_environment(monkeypatch):
+    monkeypatch.setenv("COGNITO_USER_POOL_ID", "us-east-1_OtherPool9")
+    monkeypatch.setenv("COGNITO_CLIENT_ID", "otherclientid")
+
+    config = load_stage_config("dev")
+
+    assert config.cognito_user_pool_id == "us-east-1_OtherPool9"
+    assert config.cognito_client_id == "otherclientid"
+
+
+@pytest.mark.parametrize(
+    "variable", ["COGNITO_USER_POOL_ID", "COGNITO_CLIENT_ID"]
+)
+def test_load_stage_config_raises_naming_cognito_variable_when_missing(
+    monkeypatch, variable
+):
+    monkeypatch.delenv(variable)
+
+    with pytest.raises(RuntimeError, match=variable):
+        load_stage_config("dev")
+
+
+@pytest.mark.parametrize(
+    "variable", ["COGNITO_USER_POOL_ID", "COGNITO_CLIENT_ID"]
+)
+@pytest.mark.parametrize("value", ["", "   "])
+def test_load_stage_config_raises_naming_cognito_variable_when_empty(
+    monkeypatch, variable, value
+):
+    monkeypatch.setenv(variable, value)
+
+    with pytest.raises(RuntimeError, match=variable):
+        load_stage_config("dev")
+
+
+@pytest.mark.parametrize(
+    "pool_id",
+    [
+        "Placeholder",
+        "eu-west-1Placeholder",
+        "eu-west-1_",
+        "_Placeholder",
+        "europe_Placeholder",
+        "eu-west-1_Place_holder",
+        "eu-west-1_Place holder",
+        " eu-west-1_Placeholder",
+        "eu-west-1_Placeholder\n",
+        "https://cognito-idp.eu-west-1.amazonaws.com/eu-west-1_Placeholder",
+    ],
+)
+def test_load_stage_config_rejects_pool_id_not_in_region_id_form(
+    monkeypatch, pool_id
+):
+    monkeypatch.setenv("COGNITO_USER_POOL_ID", pool_id)
+
+    with pytest.raises(RuntimeError, match="COGNITO_USER_POOL_ID"):
+        load_stage_config("dev")
+
+
+@pytest.mark.parametrize(
+    "client_id",
+    [
+        "placeholderclientid\n",
+        "placeholder clientid",
+        " placeholderclientid",
+        "placeholder-clientid",
+        "placeholder_clientid",
+    ],
+)
+def test_load_stage_config_rejects_client_id_that_is_not_alphanumeric(
+    monkeypatch, client_id
+):
+    monkeypatch.setenv("COGNITO_CLIENT_ID", client_id)
+
+    with pytest.raises(RuntimeError, match="COGNITO_CLIENT_ID") as error:
+        load_stage_config("dev")
+
+    assert client_id.strip() not in str(error.value)
+
+
+@pytest.mark.parametrize("client_id", ["abc123", "A1b2C3d4E5f6", "7"])
+def test_load_stage_config_accepts_alphanumeric_client_id(
+    monkeypatch, client_id
+):
+    monkeypatch.setenv("COGNITO_CLIENT_ID", client_id)
+
+    config = load_stage_config("dev")
+
+    assert config.cognito_client_id == client_id
 
 
 def test_load_stage_config_reads_frontend_origin_from_environment(
