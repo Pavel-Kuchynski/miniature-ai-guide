@@ -67,6 +67,8 @@ on:
       - "backend/lambda_upload/**"
       - "backend/upload-confirmation/**"
       - "backend/start_job/**"
+      - "backend/open_connection/**"
+      - "backend/close_connection/**"
       - ".github/workflows/infra_ci.yml"
   workflow_dispatch: {}
 

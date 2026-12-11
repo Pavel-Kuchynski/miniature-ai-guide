@@ -18,13 +18,11 @@ name: Deploy Close Connection Lambda
 #       vars.CLOSE_CONNECTION_FUNCTION_NAME,
 #       vars.JOBS_TABLE_NAME
 
+# The push trigger is disabled until the CDK cutover (ticket #102) replaces this
+# workflow: WebSocketApiStack now bundles this Lambda, and a push-triggered deploy
+# here would race a CDK deploy of the same function. Use workflow_dispatch for a
+# manual deploy in the meantime.
 on:
-  push:
-    branches:
-      - main
-    paths:
-      - "backend/close_connection/**"
-      - ".github/workflows/deploy_close_connection.yml"
   workflow_dispatch: {}
 
 permissions:

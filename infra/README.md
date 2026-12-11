@@ -1,12 +1,15 @@
 # Infrastructure (AWS CDK)
 
-Python AWS CDK app for the miniature-ai-guide infrastructure. It has one `dev` stage and two
+Python AWS CDK app for the miniature-ai-guide infrastructure. It has one `dev` stage and three
 stacks. `FoundationStack` defines the jobs table, four S3 buckets and three SQS queues with
 dead-letter queues, all under new names. `ApiStack` adds three Lambdas (upload URL, upload
 confirmation, start job) behind an HTTP API with a JWT authorizer on the existing Cognito user
-pool; the start-job Lambda stops at the new paint queue, which has no consumer yet. The frontend
-and the other Lambdas keep using the existing hand-made resources, which this app does not manage.
-Every infrastructure story is reviewed as a `cdk diff` on its pull request.
+pool; the start-job Lambda stops at the new paint queue, which has no consumer yet.
+`WebSocketApiStack` adds the open_connection/close_connection Lambdas behind a WebSocket API with
+`$connect` and `$disconnect` routes; `open_connection` validates the Cognito JWT itself, so the
+routes have no authorizer. The frontend and the other Lambdas keep using the existing hand-made
+resources, which this app does not manage. Every infrastructure story is reviewed as a `cdk diff`
+on its pull request.
 
 Nothing in this folder creates or changes AWS resources on its own. The account-side setup
 (bootstrap and two IAM roles) is done by hand, see "Account-side setup".
@@ -17,18 +20,19 @@ Each class lives in its own module.
 
 | Path | Contents |
 |---|---|
-| `app.py` | `build_app()`: reads the stage from the CDK context and creates the two stacks `miniature-ai-<stage>-foundation` and `miniature-ai-<stage>-api` (the second depends on the first and takes the jobs table, uploads bucket and paint queue from it), passing them the name prefix `miniature-ai-<stage>`, the frontend origin and the Cognito IDs. Runs `build_app().synth()` only when executed as the `app` command of `cdk.json` |
+| `app.py` | `build_app()`: reads the stage from the CDK context and creates the three stacks `miniature-ai-<stage>-foundation`, `miniature-ai-<stage>-api` and `miniature-ai-<stage>-websocket-api` (the second and third each depend on the first; the API stack takes the jobs table, uploads bucket and paint queue from it, the WebSocket API stack takes the jobs table), passing them the name prefix `miniature-ai-<stage>`, the frontend origin and the Cognito IDs. Runs `build_app().synth()` only when executed as the `app` command of `cdk.json` |
 | `stage_config.py` | `StageConfig` (frozen dataclass: `stage`, `account`, `region`, `frontend_origin`, `cognito_user_pool_id`, `cognito_client_id`) and `load_stage_config(stage)` |
 | `constants.py` | Values both stacks use: the local development origin `http://localhost:5173` and the CORS preflight cache time (3000 s), so the bucket and API CORS lists cannot drift |
 | `constructs/python_lambda.py` | `PythonLambda(scope, id, *, source_dir, environment)`: a Python 3.12 function (15 s timeout, 256 MB) with its own log group (one month retention) and its own role (no managed policy, only log writes to that group). The asset is built by local pip bundling, see "Lambda packaging without Docker". The folder has no `__init__.py` on purpose (it would shadow the PyPI `constructs` package) |
 | `api_stack.py` | `ApiStack(scope, id, *, name_prefix, stage_name, frontend_origin, cognito_user_pool_id, cognito_client_id, jobs_table, uploads_bucket, paint_queue)`: the three Lambdas with their roles, the HTTP API `<prefix>-api` with one stage named after the stage (`dev`), the JWT authorizer, the three routes and the output `ApiUrl`. See "API stack" |
+| `websocket_api_stack.py` | `WebSocketApiStack(scope, id, *, name_prefix, stage_name, cognito_user_pool_id, cognito_client_id, jobs_table)`: the open_connection/close_connection Lambdas with their roles, the WebSocket API `<prefix>-websocket-api` with one stage named after the stage (`dev`), the `$connect`/`$disconnect` routes (no authorizer) and the output `WebSocketApiUrl`. See "WebSocket API stack" |
 | `foundation_stack.py` | `FoundationStack(scope, id, *, name_prefix, frontend_origin)`: the jobs table `<prefix>-jobs` (key `jobId`, index `connectionId-index`, TTL `ttl`, point-in-time recovery, retained), the buckets `<prefix>-uploads`, `-paint`, `-static` and `-frontend` (private, encrypted, SSL-only, retained; uploads expire after 1 day, paint after 3; CORS on uploads and paint), the queues `<prefix>-paint`, `-guide-creation` and `-result`, each with a `-dlq` queue, and one output per table, bucket and main queue name |
 | `assets/` | The seed files of the static bucket: `prompts/paint_images_prompt.txt`, `prompts/miniature-photo-to-rgb-prompt.md` and `vallejo/vallejo_colors.csv`. Copied byte for byte, see "Seed of the static bucket" |
 | `cdk.json` | `"app": "python app.py"`, the context value `"stage": "dev"` and the default feature flags written by `cdk init` |
 | `requirements.txt` | Exact pins of `aws-cdk-lib` and `constructs` |
 | `requirements-dev.txt` | `-r requirements.txt` and `pytest` |
 | `pytest.ini` | `pythonpath = .` so `pytest infra/tests` works from the repository root |
-| `tests/` | `test_stage_config.py`; `test_foundation_stack.py` (assertions on the synthesised template: table, buckets, queues, outputs, names); `test_python_lambda.py` (the construct and the bundling helper, with `subprocess.run` faked); `test_api_stack.py` (routes, authorizer, CORS, stage, environment and role statements of the three functions); `test_app.py` |
+| `tests/` | `test_stage_config.py`; `test_foundation_stack.py` (assertions on the synthesised template: table, buckets, queues, outputs, names); `test_python_lambda.py` (the construct and the bundling helper, with `subprocess.run` faked); `test_api_stack.py` (routes, authorizer, CORS, stage, environment and role statements of the three functions); `test_websocket_api_stack.py` (routes, no authorizer, stage, environment and role statements of the two functions); `test_app.py` |
 
 ### Seed of the static bucket
 
@@ -85,6 +89,37 @@ later story switches it over. To try the new API, put its URL into a local, git-
 The buckets and queues use S3 and SQS managed encryption, so the roles need no KMS permission. The
 tests compare each statement list exactly, so a new action has to be added on purpose.
 
+## WebSocket API stack
+
+`WebSocketApiStack` (`miniature-ai-<stage>-websocket-api`) runs the code of
+`backend/open_connection` and `backend/close_connection` as CDK-managed functions. The hand-made
+WebSocket API and functions are untouched, and so is the frontend: it keeps pointing at the
+hand-made WebSocket API until a later story switches it over.
+
+- **API.** A WebSocket API `<prefix>-websocket-api` with one stage named after the stage (`dev`),
+  so the URL is `wss://<api-id>.execute-api.<region>.amazonaws.com/dev`. The stack output
+  `WebSocketApiUrl` holds it.
+- **Routes.** `$connect` (open connection) and `$disconnect` (close connection), each an
+  `AWS_PROXY` integration to the matching Lambda. There is no default route.
+- **Authorizer.** None. `open_connection` validates the Cognito ID token itself (issuer
+  `https://cognito-idp.<pool-region>.amazonaws.com/<user-pool-id>`, audience the app client ID),
+  the same way `ApiStack`'s JWT authorizer does for the HTTP routes; a route authorizer would be
+  redundant. The pool region is derived the same way as `ApiStack`'s authorizer issuer: the part
+  of the pool ID before `_`.
+- **Wiring.** The stack takes the jobs table from `FoundationStack` as an argument, the same way
+  `ApiStack` does.
+- **Roles.** Each function has its own role with no managed policy. Every role may write to the
+  log group of its own function (`logs:CreateLogStream`, `logs:PutLogEvents`), plus:
+
+| Function | Environment variables | Role statements |
+|---|---|---|
+| `open_connection` | `COGNITO_REGION`, `COGNITO_USER_POOL_ID`, `COGNITO_CLIENT_ID`, `JOBS_TABLE_NAME` | `dynamodb:UpdateItem` on the jobs table |
+| `close_connection` | `JOBS_TABLE_NAME` | `dynamodb:Query` on the `connectionId-index` GSI ARN; `dynamodb:UpdateItem` on the jobs table |
+
+The tests compare each statement list exactly, so a new action has to be added on purpose. Unlike
+`ApiStack`'s functions, these roles get no S3 or SQS grant: neither handler touches a bucket or a
+queue.
+
 ## Configuration
 
 ### Stage and environment
@@ -110,8 +145,9 @@ tests compare each statement list exactly, so a new action has to be added on pu
   variable, and so does a pool ID that is not in the `<region>_<id>` form. The IDs are not secrets
   (the frontend ships them), but they stay out of the code and the docs: CI uses placeholders in
   the test and synth steps, and the `diff` job reads the repository variables.
-- The stack ids are `miniature-ai-<stage>-foundation` and `miniature-ai-<stage>-api`, so
-  `miniature-ai-dev-foundation` and `miniature-ai-dev-api` today.
+- The stack ids are `miniature-ai-<stage>-foundation`, `miniature-ai-<stage>-api` and
+  `miniature-ai-<stage>-websocket-api`, so `miniature-ai-dev-foundation`,
+  `miniature-ai-dev-api` and `miniature-ai-dev-websocket-api` today.
 
 ### GitHub repository secret and variables
 
@@ -188,9 +224,10 @@ against the shared account without the approval step described below.
 ## CI: `infra_ci.yml`
 
 `.github/workflows/infra_ci.yml` ("Infra CI") runs on pull requests to `main` that touch `infra/**`,
-the three backend modules the API stack packages (`backend/lambda_upload/**`,
-`backend/upload-confirmation/**`, `backend/start_job/**`) or the workflow file, and on
-`workflow_dispatch`. Runs for the same ref cancel each other.
+the five backend modules the two stacks package (`backend/lambda_upload/**`,
+`backend/upload-confirmation/**`, `backend/start_job/**`, `backend/open_connection/**`,
+`backend/close_connection/**`) or the workflow file, and on `workflow_dispatch`. Runs for the same
+ref cancel each other.
 
 | Job | What it does |
 |---|---|

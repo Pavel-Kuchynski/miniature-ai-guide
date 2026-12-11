@@ -61,8 +61,10 @@ Read the module README before changing a module.
 - Node.js 24 and npm (frontend; the frontend README names the older lines that also work)
 - AWS account with the serverless resources. The jobs table, the S3 buckets and the SQS queues
   are defined as code in `infra/`, together with the upload, upload-confirmation and start-job
-  Lambdas and an HTTP API in front of them (the frontend does not use it yet); Cognito, the
-  other Lambda functions, the WebSocket API, Secrets Manager and Bedrock are still set up by hand
+  Lambdas and an HTTP API in front of them (the frontend does not use it yet), and the
+  open_connection/close_connection Lambdas behind a WebSocket API (the frontend still points at
+  the hand-made WebSocket API); Cognito, the other Lambda functions, Secrets Manager and Bedrock
+  are still set up by hand
 
 ## Development
 
