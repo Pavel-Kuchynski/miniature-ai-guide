@@ -25,6 +25,7 @@ def test_build_app_creates_foundation_and_api_stacks_when_stage_is_dev():
     assert [stack.stack_name for stack in stacks] == [
         "miniature-ai-dev-foundation",
         "miniature-ai-dev-api",
+        "miniature-ai-dev-websocket-api",
     ]
     for stack in stacks:
         assert stack.environment.account == FAKE_ACCOUNT
@@ -37,6 +38,17 @@ def test_build_app_makes_the_api_stack_depend_on_the_foundation_stack():
     api_stack = app.synth().get_stack_by_name("miniature-ai-dev-api")
 
     dependency_ids = [d.id for d in api_stack.dependencies]
+    assert "miniature-ai-dev-foundation" in dependency_ids
+
+
+def test_build_app_makes_the_websocket_api_stack_depend_on_the_foundation_stack():
+    app = build_app(DEV_CONTEXT)
+
+    websocket_api_stack = app.synth().get_stack_by_name(
+        "miniature-ai-dev-websocket-api"
+    )
+
+    dependency_ids = [d.id for d in websocket_api_stack.dependencies]
     assert "miniature-ai-dev-foundation" in dependency_ids
 
 

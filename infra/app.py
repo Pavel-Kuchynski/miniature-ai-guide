@@ -7,6 +7,7 @@ import aws_cdk as cdk
 from api_stack import ApiStack
 from foundation_stack import FoundationStack
 from stage_config import load_stage_config
+from websocket_api_stack import WebSocketApiStack
 
 __all__ = ["build_app"]
 
@@ -42,6 +43,17 @@ def build_app(context: dict[str, Any] | None = None) -> cdk.App:
         env=env,
     )
     api.add_stack_dependency(foundation)
+    websocket_api = WebSocketApiStack(
+        app,
+        f"{name_prefix}-websocket-api",
+        name_prefix=name_prefix,
+        stage_name=config.stage,
+        cognito_user_pool_id=config.cognito_user_pool_id,
+        cognito_client_id=config.cognito_client_id,
+        jobs_table=foundation.jobs_table,
+        env=env,
+    )
+    websocket_api.add_stack_dependency(foundation)
     return app
 
 
