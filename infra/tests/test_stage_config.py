@@ -7,6 +7,7 @@ FAKE_REGION = "eu-west-1"
 FAKE_FRONTEND_ORIGIN = "https://example.cloudfront.net"
 FAKE_USER_POOL_ID = "eu-west-1_Placeholder"
 FAKE_CLIENT_ID = "placeholderclientid"
+FAKE_SECRET_NAME = "placeholder-secret-name"
 
 
 @pytest.fixture(autouse=True)
@@ -16,6 +17,7 @@ def fake_environment(monkeypatch):
     monkeypatch.setenv("FRONTEND_ORIGIN", FAKE_FRONTEND_ORIGIN)
     monkeypatch.setenv("COGNITO_USER_POOL_ID", FAKE_USER_POOL_ID)
     monkeypatch.setenv("COGNITO_CLIENT_ID", FAKE_CLIENT_ID)
+    monkeypatch.setenv("OPENAI_SECRET_NAME", FAKE_SECRET_NAME)
 
 
 def test_load_stage_config_returns_config_when_stage_is_dev():
@@ -28,6 +30,7 @@ def test_load_stage_config_returns_config_when_stage_is_dev():
         frontend_origin=FAKE_FRONTEND_ORIGIN,
         cognito_user_pool_id=FAKE_USER_POOL_ID,
         cognito_client_id=FAKE_CLIENT_ID,
+        openai_secret_name=FAKE_SECRET_NAME,
     )
 
 
@@ -198,3 +201,32 @@ def test_load_stage_config_raises_naming_allowed_stages_when_stage_unknown(
 def test_load_stage_config_raises_when_stage_is_none():
     with pytest.raises(ValueError, match="dev"):
         load_stage_config(None)
+
+
+def test_load_stage_config_reads_openai_secret_name_from_environment(
+    monkeypatch,
+):
+    monkeypatch.setenv("OPENAI_SECRET_NAME", "other-secret-name")
+
+    config = load_stage_config("dev")
+
+    assert config.openai_secret_name == "other-secret-name"
+
+
+def test_load_stage_config_raises_when_openai_secret_name_is_missing(
+    monkeypatch,
+):
+    monkeypatch.delenv("OPENAI_SECRET_NAME")
+
+    with pytest.raises(RuntimeError, match="OPENAI_SECRET_NAME"):
+        load_stage_config("dev")
+
+
+@pytest.mark.parametrize("value", ["", "   "])
+def test_load_stage_config_raises_when_openai_secret_name_is_blank(
+    monkeypatch, value
+):
+    monkeypatch.setenv("OPENAI_SECRET_NAME", value)
+
+    with pytest.raises(RuntimeError, match="OPENAI_SECRET_NAME"):
+        load_stage_config("dev")

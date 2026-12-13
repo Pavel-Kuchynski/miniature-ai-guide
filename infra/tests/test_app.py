@@ -15,6 +15,7 @@ def fake_environment(monkeypatch):
     monkeypatch.setenv("FRONTEND_ORIGIN", "https://example.cloudfront.net")
     monkeypatch.setenv("COGNITO_USER_POOL_ID", "eu-west-1_Placeholder")
     monkeypatch.setenv("COGNITO_CLIENT_ID", "placeholderclientid")
+    monkeypatch.setenv("OPENAI_SECRET_NAME", "placeholder-secret-name")
 
 
 def test_build_app_creates_foundation_and_api_stacks_when_stage_is_dev():
@@ -26,6 +27,7 @@ def test_build_app_creates_foundation_and_api_stacks_when_stage_is_dev():
         "miniature-ai-dev-foundation",
         "miniature-ai-dev-api",
         "miniature-ai-dev-websocket-api",
+        "miniature-ai-dev-pipeline",
     ]
     for stack in stacks:
         assert stack.environment.account == FAKE_ACCOUNT
@@ -50,6 +52,18 @@ def test_build_app_makes_the_websocket_api_stack_depend_on_the_foundation_stack(
 
     dependency_ids = [d.id for d in websocket_api_stack.dependencies]
     assert "miniature-ai-dev-foundation" in dependency_ids
+
+
+def test_build_app_makes_the_pipeline_stack_depend_on_the_foundation_and_websocket_stacks():
+    app = build_app(DEV_CONTEXT)
+
+    pipeline_stack = app.synth().get_stack_by_name(
+        "miniature-ai-dev-pipeline"
+    )
+
+    dependency_ids = [d.id for d in pipeline_stack.dependencies]
+    assert "miniature-ai-dev-foundation" in dependency_ids
+    assert "miniature-ai-dev-websocket-api" in dependency_ids
 
 
 def test_build_app_passes_the_cognito_ids_to_the_authorizer():

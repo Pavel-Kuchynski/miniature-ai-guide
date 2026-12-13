@@ -6,6 +6,7 @@ import aws_cdk as cdk
 
 from api_stack import ApiStack
 from foundation_stack import FoundationStack
+from pipeline_stack import PipelineStack
 from stage_config import load_stage_config
 from websocket_api_stack import WebSocketApiStack
 
@@ -54,6 +55,23 @@ def build_app(context: dict[str, Any] | None = None) -> cdk.App:
         env=env,
     )
     websocket_api.add_stack_dependency(foundation)
+    pipeline = PipelineStack(
+        app,
+        f"{name_prefix}-pipeline",
+        name_prefix=name_prefix,
+        openai_secret_name=config.openai_secret_name,
+        jobs_table=foundation.jobs_table,
+        uploads_bucket=foundation.uploads_bucket,
+        paint_bucket=foundation.paint_bucket,
+        static_bucket=foundation.static_bucket,
+        paint_queue=foundation.paint_queue,
+        guide_creation_queue=foundation.guide_creation_queue,
+        result_queue=foundation.result_queue,
+        web_socket_stage=websocket_api.stage,
+        env=env,
+    )
+    pipeline.add_stack_dependency(foundation)
+    pipeline.add_stack_dependency(websocket_api)
     return app
 
 

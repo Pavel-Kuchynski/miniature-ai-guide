@@ -1,5 +1,7 @@
 # IAM Configuration roles and permissions.
 
+Note: the execution roles of the paint, bedrock and result Lambdas are defined by `PipelineStack` (`infra/pipeline_stack.py`).
+
 ## Deployment Role.
 
 **Description:** The following IAM roles are required for the deployment of the Lambda function and its associated resources.

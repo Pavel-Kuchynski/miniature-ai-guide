@@ -17,8 +17,9 @@ __all__ = ["FoundationStack"]
 # The files copied into the static bucket; the keys are the paths below it.
 SEED_ASSETS_DIR = Path(__file__).resolve().parent / "assets"
 
-# The consumer Lambdas time out at 600 s; the queue must hide a message
-# for longer, or a slow invocation would see it delivered a second time.
+# The consumer Lambdas time out at 900 s (paint, bedrock) and 60 s
+# (result); the queue must hide a message for longer, or a slow
+# invocation would see it delivered a second time.
 QUEUE_VISIBILITY_TIMEOUT_SECONDS = 1800
 # Failed deliveries before a message moves to the dead-letter queue.
 MAX_RECEIVE_COUNT = 3

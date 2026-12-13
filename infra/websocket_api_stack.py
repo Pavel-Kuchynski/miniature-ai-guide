@@ -27,6 +27,12 @@ class WebSocketApiStack(cdk.Stack):
     `backend/close_connection`. Each role holds only the actions its
     handler calls. `open_connection` validates the Cognito JWT itself,
     so the routes have no authorizer.
+
+    Attributes:
+        web_socket_api: The WebSocket API; `api_id` builds the
+            `execute-api` ARNs of other stacks.
+        stage: The one stage of the API; `stage_name` and `url` are
+            for other stacks.
     """
 
     def __init__(
@@ -66,7 +72,9 @@ class WebSocketApiStack(cdk.Stack):
             cognito_client_id=cognito_client_id,
         )
         self.close_connection = self._create_close_connection()
-        self._create_api(name_prefix=name_prefix, stage_name=stage_name)
+        self.web_socket_api, self.stage = self._create_api(
+            name_prefix=name_prefix, stage_name=stage_name
+        )
 
     def _create_open_connection(
         self,
@@ -123,8 +131,14 @@ class WebSocketApiStack(cdk.Stack):
         )
         return function
 
-    def _create_api(self, *, name_prefix: str, stage_name: str) -> None:
-        """Create the WebSocket API, its one stage and the output."""
+    def _create_api(
+        self, *, name_prefix: str, stage_name: str
+    ) -> tuple[apigatewayv2.WebSocketApi, apigatewayv2.WebSocketStage]:
+        """Create the WebSocket API, its one stage and the output.
+
+        Returns:
+            The API and its stage.
+        """
         api = apigatewayv2.WebSocketApi(
             self,
             "WebSocketApi",
@@ -150,3 +164,4 @@ class WebSocketApiStack(cdk.Stack):
             auto_deploy=True,
         )
         cdk.CfnOutput(self, "WebSocketApiUrl", value=stage.url)
+        return api, stage

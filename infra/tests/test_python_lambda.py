@@ -1,3 +1,4 @@
+import inspect
 import subprocess
 import sys
 from pathlib import Path
@@ -74,6 +75,31 @@ def test_function_has_fixed_timeout_and_memory(template):
 
     assert properties["Timeout"] == 15
     assert properties["MemorySize"] == 256
+
+
+def test_function_timeout_follows_the_timeout_seconds_argument(
+    module_dir,
+):
+    app = cdk.App(context=NO_BUNDLING_CONTEXT)
+    stack = cdk.Stack(app, "TestStack")
+    PythonLambda(
+        stack, "Fn", source_dir=module_dir, timeout_seconds=900
+    )
+
+    template = Template.from_stack(stack)
+
+    _, function = _only(template, "AWS::Lambda::Function")
+    assert function["Properties"]["Timeout"] == 900
+    assert function["Properties"]["MemorySize"] == 256
+
+
+def test_timeout_seconds_is_keyword_only_and_defaults_to_15():
+    parameter = inspect.signature(PythonLambda.__init__).parameters[
+        "timeout_seconds"
+    ]
+
+    assert parameter.kind is inspect.Parameter.KEYWORD_ONLY
+    assert parameter.default == 15
 
 
 def test_function_gets_the_environment_of_the_caller(template):
