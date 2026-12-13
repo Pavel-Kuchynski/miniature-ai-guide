@@ -55,7 +55,7 @@ REQUESTED_OUTPUT_COUNT = 1
 MAX_IMAGE_SIDE_PX = 1024
 OPENAI_OUTPUT_FORMAT = "png"
 OPENAI_OUTPUT_QUALITY = "medium"
-DEFAULT_OPENAI_MODEL = "gpt-image-1"
+DEFAULT_OPENAI_MODEL = "gpt-image-2.5-flare"
 DEFAULT_OPENAI_API_KEY_SECRET_NAME = "miniature-guide/openai/api-key"
 # Explicit timeouts stop a hung upstream call from silently consuming the Lambda timeout.
 # Worst case for one OpenAI call is (OPENAI_MAX_RETRIES + 1) * OPENAI_TIMEOUT_SECONDS plus
@@ -348,7 +348,7 @@ def generate_painted_images(images: list[bytes], prompt: str) -> list[bytes]:
     """Call OpenAI to generate painted images from reference images and a text prompt.
 
     Calls the OpenAI images edit endpoint with the model named by the `OPENAI_MODEL`
-    environment variable (default `gpt-image-1`). The API key is read from the secret
+    environment variable (default `gpt-image-2.5-flare`). The API key is read from the secret
     named by `OPENAI_API_KEY_SECRET_NAME` (default `miniature-guide/openai/api-key`),
     through `_get_openai_api_key`, which may reuse a recently fetched key. Both variables
     are read at call time. Each reference image is first downscaled to `MAX_IMAGE_SIDE_PX`

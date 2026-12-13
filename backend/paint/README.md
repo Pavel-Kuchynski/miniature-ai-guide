@@ -35,7 +35,7 @@ Each class lives in its own module. `handler.py` imports the job classes and
 | `GUIDE_CREATION_QUEUE_URL` | yes | SQS queue URL that receives the guide-creation message on success |
 | `RESULT_QUEUE_URL` | yes | SQS queue URL that receives the image-ready (`PAINTED`) message after a successful run, and a `FAILED` message when painting fails or guide creation permanently fails |
 | `OPENAI_API_KEY_SECRET_NAME` | no | Secrets Manager secret name for the OpenAI API key. Defaults to `miniature-guide/openai/api-key` (`DEFAULT_OPENAI_API_KEY_SECRET_NAME`). The secret's JSON must have an `OPENAI_API_KEY` field. |
-| `OPENAI_MODEL` | no | OpenAI image model name. Defaults to `gpt-image-1` (`DEFAULT_OPENAI_MODEL`). |
+| `OPENAI_MODEL` | no | OpenAI image model name. Defaults to `gpt-image-2.5-flare` (`DEFAULT_OPENAI_MODEL`). |
 
 The module reads all of these variables at call time, not at import time. A missing
 required variable raises `KeyError` at the point it is first needed. The two optional
@@ -73,7 +73,7 @@ Entry point triggered by SQS. The job's status decides the path.
        `build_prompt(prompt, instruction)` produces `Instruction: <instruction> + Prompt: <prompt>`.
        Without one, the S3 prompt is sent unchanged.
    - **Generate** via OpenAI `images.edit` in `generate_painted_images([image], prompt)`.
-     - The model is `OPENAI_MODEL` (default `gpt-image-1`).
+     - The model is `OPENAI_MODEL` (default `gpt-image-2.5-flare`).
      - The API key comes from the secret named by `OPENAI_API_KEY_SECRET_NAME`, via
        `_get_openai_api_key(secret_name)`. It is cached in memory per secret name for
        `OPENAI_API_KEY_CACHE_TTL_SECONDS` (300 s). If OpenAI rejects the key with
