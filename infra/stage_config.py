@@ -23,6 +23,8 @@ class StageConfig:
     the browser app is served from, used for the bucket CORS rules.
     The Cognito user pool ID and app client ID identify the pool the
     API authorizer trusts; the pool ID starts with the pool's region.
+    The openai_secret_name is the Secrets Manager name of the OpenAI API
+    key secret (a name, never the key itself).
     """
 
     stage: str
@@ -31,6 +33,7 @@ class StageConfig:
     frontend_origin: str
     cognito_user_pool_id: str
     cognito_client_id: str
+    openai_secret_name: str
 
 
 def _read_required_variable(name: str) -> str:
@@ -103,9 +106,10 @@ def load_stage_config(stage: str | None) -> StageConfig:
     """Build the config for a stage from the process environment.
 
     The stage comes from the CDK context. The account, region and
-    frontend origin and the Cognito IDs are read from AWS_ACCOUNT_ID,
-    AWS_REGION, FRONTEND_ORIGIN, COGNITO_USER_POOL_ID and
-    COGNITO_CLIENT_ID at call time.
+    frontend origin, the Cognito IDs and the OpenAI secret name are read
+    from AWS_ACCOUNT_ID, AWS_REGION, FRONTEND_ORIGIN,
+    COGNITO_USER_POOL_ID, COGNITO_CLIENT_ID and OPENAI_SECRET_NAME at
+    call time.
 
     Raises:
         ValueError: The stage is not one of ALLOWED_STAGES.
@@ -113,7 +117,7 @@ def load_stage_config(stage: str | None) -> StageConfig:
             not a bare origin (an http or https scheme and a host,
             nothing else), COGNITO_CLIENT_ID is empty or not only
             letters and digits, or COGNITO_USER_POOL_ID is not in the
-            `<region>_<id>` form.
+            `<region>_<id>` form, or OPENAI_SECRET_NAME is empty.
     """
     if stage not in ALLOWED_STAGES:
         raise ValueError(
@@ -127,4 +131,5 @@ def load_stage_config(stage: str | None) -> StageConfig:
         frontend_origin=_read_frontend_origin(),
         cognito_user_pool_id=_read_user_pool_id(),
         cognito_client_id=_read_client_id(),
+        openai_secret_name=_read_non_empty_variable("OPENAI_SECRET_NAME"),
     )

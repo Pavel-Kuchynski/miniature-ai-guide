@@ -62,7 +62,8 @@ Orchestration only. Each numbered step is a helper in `handler.py`.
 5. `_mark_completed(job_id)` moves the job `PAINTED` to `COMPLETED` (conditional write).
 
 A failure in step 3 marks the job `FAILED` and returns without raising. A failure in
-step 4 or 5 is logged and returns without raising. The result notification is sent
+step 4 or 5 is logged and re-raised so SQS redelivers the message. The job stays
+`PAINTED`, and a redelivery skips Bedrock when `result.json` already exists. The result notification is sent
 **before** the `COMPLETED` write; do not reorder these.
 
 ### Public functions
@@ -86,10 +87,10 @@ step 4 or 5 is logged and returns without raising. The result notification is se
 |---|---|
 | `jobId` missing or invalid | Logged at `parse_input` with `jobId=unknown`; `ValueError` (DLQ) |
 | Job not found, or not `PAINTED` | Logged at `validate_job`; `ValueError` (DLQ) |
-| Any error inside `_process_painted_image` (S3, prompt, Bedrock, validation, upload) | Logged at `bedrock_error` with traceback; `_mark_failed` writes `FAILED` (conditional on `PAINTED`); return. No message is sent to the result queue. |
-| `FAILED` write fails | Logged at `update_status_failed_error` with traceback; return |
-| Result notification fails | Logged at `notify_error` with traceback; return. The job stays `PAINTED`; the `COMPLETED` write is skipped. |
-| `COMPLETED` write fails | Logged at `update_status_completed_error` with traceback; return without the success log |
+| Any error inside `_process_painted_image` (S3, prompt, Bedrock, validation, upload) | Logged at `bedrock_error` with traceback; `_mark_failed` writes `FAILED` (conditional on `PAINTED`); then `_report_failure` sends a `FAILED` message with a client-safe reason (`Guide generation failed: <exception class name>`) to the result queue (a failed send is logged at `report_failure_error` and swallowed); return. |
+| `FAILED` write fails | Logged at `update_status_failed_error` with traceback; swallowed, return |
+| Result notification fails | Logged at `notify_error` with traceback; re-raised so SQS redelivers. The job stays `PAINTED`; the `COMPLETED` write is skipped. |
+| `COMPLETED` write fails | Logged at `update_status_completed_error` with traceback; re-raised so SQS redelivers (a redelivery skips Bedrock when `result.json` exists), no success log |
 | `KeyError` for a missing env var during the initial status read | Propagates (configuration error, DLQ) |
 
 Swallowed failures log the exception text in `message` and the traceback in `exception`. The
@@ -127,7 +128,9 @@ Missing `jobId` or `stage` is rendered as `unknown`.
 | `download_image`, `fetch_prompt`, `invoke_bedrock`, `upload_result` | Step start |
 | `bedrock_response` | Raw model reply, logged before validation |
 | `bedrock_error` | Processing failed; job marked `FAILED` |
-| `update_status_failed_error`, `notify_error`, `update_status_completed_error` | Swallowed failure in a bookkeeping step (status write or notification) |
+| `update_status_failed_error` | Failed `FAILED` status write; logged and swallowed |
+| `report_failure_error` | Failed send of the `FAILED` message to the result queue; logged and swallowed |
+| `notify_error`, `update_status_completed_error` | Failed result notification or `COMPLETED` write; logged and re-raised so SQS redelivers |
 | `complete` | Job completed successfully |
 
 ## Message formats
@@ -138,10 +141,16 @@ Input (SQS body of the paint queue message):
 {"jobId": "<uuid>"}
 ```
 
-Output (result queue message, sent on success only):
+Output (result queue message on success):
 
 ```json
 {"jobId": "<uuid>", "status": "COMPLETED"}
+```
+
+Output on a processing failure:
+
+```json
+{"jobId": "<uuid>", "status": "FAILED", "message": "Guide generation failed: <exception class name>"}
 ```
 
 Stored object `painted_images/<jobId>/result.json` (the validated model document):
@@ -157,8 +166,9 @@ Stored object `painted_images/<jobId>/result.json` (the validated model document
   `BEDROCK_READ_TIMEOUT_SECONDS` (default 300 s).
 - Worst case for one Bedrock call: 2 x 300 = 600 s, plus S3, SQS and DynamoDB calls and
   retry backoff. Raising the read timeout raises this worst case.
-- The Lambda timeout is configured in infrastructure outside this repo. It must be above
-  the worst case with a margin (660 s or more) and at most the 900 s Lambda maximum.
+- The Lambda timeout is set in `infra/pipeline_stack.py` (`BEDROCK_TIMEOUT_SECONDS` = 900 s).
+  It must stay above the worst case with a margin (660 s or more) and at most the 900 s
+  Lambda maximum.
 - The constants and their budget comment are in `handler.py`.
 - The SQS visibility timeout must exceed the Lambda timeout.
 
@@ -181,7 +191,7 @@ credentials or network access. Use `pytest -p no:cacheprovider` to skip writing 
 
 - **Runtime**: Python 3.12
 - **Trigger**: SQS (paint queue)
-- **Timeout**: configured outside this repo. See [Timeouts and retries](#timeouts-and-retries).
+- **Timeout**: 900 s, set in `infra/pipeline_stack.py`. See [Timeouts and retries](#timeouts-and-retries).
 
 ### Example IAM execution role
 

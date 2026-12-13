@@ -133,7 +133,8 @@ Redelivery behaviour, by the job's state when the message arrives:
 | `FAILED` or `COMPLETED` | `ValueError` (DLQ). |
 
 A message that exhausts its SQS receive count goes to the DLQ. The job then stays in whatever
-state it reached. The receive-count limit is set in infrastructure, outside this repository.
+state it reached. The receive-count limit is `maxReceiveCount` 3, set on the queues' DLQs in
+`infra/foundation_stack.py`.
 
 ## Job statuses
 
@@ -183,7 +184,7 @@ OpenAI client propagate as `openai.OpenAIError`, which is handled as a generatio
 The Lambda function timeout must exceed the worst case for one generation,
 roughly `(OPENAI_MAX_RETRIES + 1) * OPENAI_TIMEOUT_SECONDS` plus retry backoff (about 6 minutes
 with the defaults). If the Lambda times out before the handler reaches its `FAILED` write, the
-job remains `IN_PROGRESS`. The timeout is set in infrastructure, which is not in this repository.
+job remains `IN_PROGRESS`. The timeout is set in `infra/pipeline_stack.py` (`PAINT_TIMEOUT_SECONDS` = 900 s).
 A later redelivery then takes the stored-image or repaint path described above.
 
 ## Errors and logs
@@ -306,4 +307,4 @@ paths. These include the PAINTED-write retry that must not call OpenAI twice.
 - **Lambda function name**: `paint`
 - **Runtime**: Python 3.12
 - **Trigger**: SQS paint queue. The queue is wired in infrastructure; this code does not read a queue URL.
-- **Timeout**: must exceed the worst-case OpenAI call budget described in "Timeouts and retries".
+- **Timeout**: 900 s, set in `infra/pipeline_stack.py`; it exceeds the worst-case OpenAI call budget described in "Timeouts and retries".

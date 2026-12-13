@@ -363,3 +363,10 @@ def test_stack_has_exactly_the_two_functions(websocket_api_template):
     )
 
     assert len(functions) == 2
+
+
+def test_stack_exposes_the_websocket_api_and_its_stage(deployed):
+    stack = deployed.websocket_api
+
+    assert stack.stage.stage_name == STAGE_NAME
+    assert cdk.Token.is_unresolved(stack.web_socket_api.api_id)

@@ -30,7 +30,7 @@ and so is the parsed Vallejo palette (`_load_vallejo_palette`). Tests reset them
 | `PAINT_BUCKET_NAME` | S3 bucket holding `painted_images/<jobId>/result.json` and `image_0.png`; the Lambda also writes `result_vallejo.json` there |
 | `STATIC_BUCKET_NAME` | S3 bucket holding the Vallejo palette `vallejo/vallejo_colors.csv` |
 | `JOBS_TABLE_NAME` | DynamoDB jobs table (item has `connectionId`) |
-| `VITE_WS_BASE_URL` | WebSocket base URL shared with the frontend, `wss://<api-id>.execute-api.<region>.amazonaws.com/<stage>`; the Lambda converts it to the `https://` management endpoint |
+| `VITE_WS_BASE_URL` | WebSocket base URL, set by `PipelineStack` (`infra/pipeline_stack.py`) from the WebSocket API stage URL; the frontend uses the same value. Format `wss://<api-id>.execute-api.<region>.amazonaws.com/<stage>`; the Lambda converts it to the `https://` management endpoint |
 
 ## IAM policy example
 

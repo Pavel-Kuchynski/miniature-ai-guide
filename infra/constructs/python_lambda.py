@@ -22,7 +22,7 @@ from constructs import Construct
 __all__ = ["LocalPipBundling", "PythonLambda"]
 
 HANDLER = "handler.lambda_handler"
-TIMEOUT_SECONDS = 15
+DEFAULT_TIMEOUT_SECONDS = 15
 MEMORY_SIZE_MB = 256
 
 # The `image` of BundlingOptions is required by the CDK API, but it is
@@ -125,6 +125,7 @@ class PythonLambda(Construct):
         *,
         source_dir: Path,
         environment: Mapping[str, str] | None = None,
+        timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS,
     ) -> None:
         """Create the function.
 
@@ -135,6 +136,8 @@ class PythonLambda(Construct):
                 `requirements.txt`; its code and requirements make up
                 the asset.
             environment: Environment variables of the function.
+            timeout_seconds: Function timeout in seconds (default 15).
+                The memory is fixed at 256 MB.
         """
         super().__init__(scope, construct_id)
         self.log_group = logs.LogGroup(
@@ -160,7 +163,7 @@ class PythonLambda(Construct):
                     local=LocalPipBundling(source_dir),
                 ),
             ),
-            timeout=cdk.Duration.seconds(TIMEOUT_SECONDS),
+            timeout=cdk.Duration.seconds(timeout_seconds),
             memory_size=MEMORY_SIZE_MB,
             environment=dict(environment) if environment else None,
             log_group=self.log_group,
