@@ -21,7 +21,7 @@ BACKEND_DIR = Path(__file__).resolve().parent.parent / "backend"
 # Both equal the defaults of the handlers, so the stack and the code
 # agree on the model in use.
 BEDROCK_MODEL_ID = "global.anthropic.claude-sonnet-4-6"
-OPENAI_MODEL = "gpt-image-1"
+OPENAI_MODEL = "gpt-image-2.5-flare"
 
 # The prefix of an inference profile ID is not part of the ID of the
 # foundation model it routes to.
