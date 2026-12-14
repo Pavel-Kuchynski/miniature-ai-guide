@@ -4,6 +4,8 @@ from pathlib import Path
 from typing import Any
 
 import aws_cdk as cdk
+from aws_cdk import aws_cloudfront as cloudfront
+from aws_cdk import aws_cloudfront_origins as origins
 from aws_cdk import aws_dynamodb as dynamodb
 from aws_cdk import aws_s3 as s3
 from aws_cdk import aws_s3_deployment as s3_deployment
@@ -32,11 +34,17 @@ PAINT_EXPIRATION_DAYS = 3
 
 
 class FoundationStack(cdk.Stack):
-    """Shared jobs table, buckets and work queues of the application.
+    """Shared jobs table, buckets, queues and frontend distribution.
 
     The resource names are built from `name_prefix`, for example
     `miniature-ai-dev`, so they never clash with the resources that
     were created by hand. Nothing here is wired to a Lambda yet.
+
+    The CloudFront distribution in front of the private frontend
+    bucket (`self.distribution`) lives here so that the CORS rules of
+    the uploads and paint buckets can allow its origin in the same
+    stack; the distribution refers only to the frontend bucket, so
+    there is no circular reference.
     """
 
     def __init__(
@@ -56,7 +64,8 @@ class FoundationStack(cdk.Stack):
             name_prefix: Prefix of every resource name (stage included).
             frontend_origin: Origin the browser app is served from,
                 allowed by the CORS rules of the uploads and paint
-                buckets next to the local development origin.
+                buckets next to the local development origin and the
+                origin of the CloudFront distribution created here.
             **kwargs: Passed on to `cdk.Stack`.
         """
         super().__init__(scope, construct_id, **kwargs)
@@ -97,7 +106,17 @@ class FoundationStack(cdk.Stack):
         return table
 
     def _create_buckets(self) -> None:
-        """Create the uploads, paint, static and frontend buckets."""
+        """Create the frontend, uploads, paint and static buckets.
+
+        The frontend bucket and its distribution come first: the CORS
+        rules of the uploads and paint buckets are built from the
+        allowed origins, which include the distribution origin, and
+        CDK copies the list when the rule is created.
+        """
+        self.frontend_bucket = self._create_bucket(
+            "FrontendBucket", "frontend"
+        )
+        self._create_frontend_distribution()
         self.uploads_bucket = self._create_bucket(
             "UploadsBucket",
             "uploads",
@@ -126,8 +145,40 @@ class FoundationStack(cdk.Stack):
             ),
         )
         self.static_bucket = self._create_bucket("StaticBucket", "static")
-        self.frontend_bucket = self._create_bucket(
-            "FrontendBucket", "frontend"
+
+    def _create_frontend_distribution(self) -> None:
+        """Serve the frontend bucket through CloudFront with OAC.
+
+        The bucket stays private: the origin access control adds a
+        bucket policy that lets only this distribution read objects.
+        A missing object (403 or 404 from S3) returns `/index.html`
+        with status 200. The origin of the distribution is added to
+        the allowed origins of the uploads and paint bucket CORS rules.
+        """
+        self.distribution = cloudfront.Distribution(
+            self,
+            "FrontendDistribution",
+            default_root_object="index.html",
+            default_behavior=cloudfront.BehaviorOptions(
+                origin=origins.S3BucketOrigin.with_origin_access_control(
+                    self.frontend_bucket
+                ),
+                viewer_protocol_policy=(
+                    cloudfront.ViewerProtocolPolicy.REDIRECT_TO_HTTPS
+                ),
+            ),
+            error_responses=[
+                cloudfront.ErrorResponse(
+                    http_status=status,
+                    response_http_status=200,
+                    response_page_path="/index.html",
+                )
+                for status in (403, 404)
+            ],
+            price_class=cloudfront.PriceClass.PRICE_CLASS_100,
+        )
+        self._allowed_origins.append(
+            f"https://{self.distribution.distribution_domain_name}"
         )
 
     def _create_bucket(
@@ -205,13 +256,21 @@ class FoundationStack(cdk.Stack):
         )
 
     def _add_outputs(self) -> None:
-        """Output the names the later stories wire the Lambdas to."""
+        """Output the names and ids the later stories wire up.
+
+        Besides the resource names, the distribution domain name and id
+        are output for the frontend configuration and deployment.
+        """
         names = {
             "JobsTableName": self.jobs_table.table_name,
             "UploadsBucketName": self.uploads_bucket.bucket_name,
             "PaintBucketName": self.paint_bucket.bucket_name,
             "StaticBucketName": self.static_bucket.bucket_name,
             "FrontendBucketName": self.frontend_bucket.bucket_name,
+            "FrontendDistributionDomainName": (
+                self.distribution.distribution_domain_name
+            ),
+            "FrontendDistributionId": self.distribution.distribution_id,
             "PaintQueueName": self.paint_queue.queue_name,
             "GuideCreationQueueName": self.guide_creation_queue.queue_name,
             "ResultQueueName": self.result_queue.queue_name,

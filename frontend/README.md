@@ -37,6 +37,10 @@ To test the app against a real deployed backend, create a `.env.local` file in `
 ```
 VITE_API_BASE_URL=https://<api-id>.execute-api.<region>.amazonaws.com/<stage>
 VITE_WS_BASE_URL=wss://<ws-api-id>.execute-api.<region>.amazonaws.com/<stage>
+VITE_COGNITO_USER_POOL_ID=<user-pool-id>
+VITE_COGNITO_CLIENT_ID=<app-client-id>
+VITE_COGNITO_HOSTED_UI_DOMAIN=<hosted-ui-domain>
+VITE_FRONTEND_REDIRECT_URLS=http://localhost:5173,https://<cloudfront-domain>
 ```
 
 - `VITE_API_BASE_URL` is the base URL of the deployed REST API Gateway stage — find it in the
@@ -52,8 +56,16 @@ VITE_WS_BASE_URL=wss://<ws-api-id>.execute-api.<region>.amazonaws.com/<stage>
   same stage path convention). It is **required** for the generation flow: if it is unset,
   `openGenerationWebSocket()` in `src/websocketClient.js` fails with a "WebSocket base URL is
   not configured" error.
-- CI bakes both values into the production build from the GitHub repository variables of the
-  same names (see Deployment below). The host names in the workflow comments and in this file
+- The four `VITE_COGNITO_*` / `VITE_FRONTEND_REDIRECT_URLS` keys configure sign-in and are all
+  **required**: `configureAuth()` in `src/auth.js` reads them when it is called and throws an
+  `Error` naming the missing key if one is empty. `VITE_COGNITO_USER_POOL_ID` and
+  `VITE_COGNITO_CLIENT_ID` are the user pool and app client IDs, `VITE_COGNITO_HOSTED_UI_DOMAIN`
+  is the Hosted UI domain (host name without `https://`), and `VITE_FRONTEND_REDIRECT_URLS` is a
+  comma-separated list of origins (entries are trimmed, empty entries dropped) that must exactly
+  match the app client's callback and sign-out URLs.
+- CI bakes `VITE_API_BASE_URL` and `VITE_WS_BASE_URL` into the production build from the GitHub
+  repository variables of the same names (the Cognito keys come from `COGNITO_USER_POOL_ID`,
+  `COGNITO_CLIENT_ID`, `COGNITO_HOSTED_UI_DOMAIN` and `FRONTEND_REDIRECT_URLS`; see Deployment below). The host names in the workflow comments and in this file
   are examples; they must match those variables.
 - Restart `npm run dev` after creating or changing `.env.local` — Vite only reads env files
   on startup.
@@ -277,7 +289,7 @@ go through one message section, rendered once under the actions row
 ## Authentication (Cognito Hosted UI via AWS Amplify)
 
 `src/auth.js` configures [AWS Amplify](https://docs.amplify.aws/) v6's `Auth` category against the
-already-provisioned Cognito User Pool/App Client/Hosted UI domain, using the Authorization Code +
+already-provisioned Cognito User Pool/App Client/Hosted UI domain (the values of the `VITE_COGNITO_*` and `VITE_FRONTEND_REDIRECT_URLS` build variables, see Environment configuration), using the Authorization Code +
 PKCE OAuth flow with `openid`/`email` scopes. `src/authView.js` wires a Login/Logout button pair in the page header
 (`index.html`) to it, and `main.js` mounts that view on load.
 
@@ -326,7 +338,7 @@ the user is "not signed in" and would otherwise auto-redirect again.
 2. Since no session exists yet, the app should auto-redirect you to the Cognito Hosted UI
    sign-in page (the header briefly shows "Redirecting to sign-in…" before navigating away). If
    for some reason it doesn't, click **Login** in the header manually.
-3. Sign in (or sign up) with a Cognito user in pool `eu-central-1_8lJdTr0tx`.
+3. Sign in (or sign up) with a Cognito user in the pool set by `VITE_COGNITO_USER_POOL_ID`.
 4. Cognito redirects back to `http://localhost:5173`; the header should switch to "Signed in as
    `<email>`" with a **Logout** button (and should *not* redirect you back to the Hosted UI).
 5. In the dev-server console, check the username, `sub`, email-verified flag, and token expiry
@@ -334,8 +346,8 @@ the user is "not signed in" and would otherwise auto-redirect again.
 6. Click **Logout** to end the session and confirm the header returns to "Not signed in." with a
    **Login** button.
 
-The same flow works against the deployed CloudFront origin (`https://dv0hbhbju2e6x.cloudfront.net`)
-since both origins are already registered as Hosted UI callback/sign-out URLs.
+The same flow works against a deployed origin as long as that origin is listed in
+`VITE_FRONTEND_REDIRECT_URLS` and registered as a Hosted UI callback/sign-out URL on the app client.
 
 ## Backend integration
 
@@ -391,13 +403,31 @@ client holds is a Cognito session token obtained through the auth flow.
 
 1. `test` — `npm ci` and `npm test`. A failure blocks the build and deploy.
 2. `build` — `npm ci` and `npm run build`, with `VITE_API_BASE_URL` and `VITE_WS_BASE_URL`
-   taken from the GitHub repository variables of the same name.
+   taken from the GitHub repository variables of the same name, and `VITE_COGNITO_USER_POOL_ID`,
+   `VITE_COGNITO_CLIENT_ID`, `VITE_COGNITO_HOSTED_UI_DOMAIN` and `VITE_FRONTEND_REDIRECT_URLS`
+   taken from the variables `COGNITO_USER_POOL_ID`, `COGNITO_CLIENT_ID`,
+   `COGNITO_HOSTED_UI_DOMAIN` and `FRONTEND_REDIRECT_URLS`. The `deploy` job's configuration check
+   fails the run if one of them is empty.
 3. `deploy` — assumes the AWS OIDC deploy role, runs `aws s3 sync` of `dist/` to
    `FRONTEND_S3_BUCKET` (with `--delete`), and invalidates CloudFront when
    `CLOUDFRONT_DISTRIBUTION_ID` is set. Only this job requests the `id-token: write` permission.
 
 The workflow header comments list the required GitHub variables and the one-time AWS setup
 (bucket, OIDC provider, deploy role).
+
+Two deploy paths exist until the cutover:
+
+- The workflow above syncs the build to the hand-made bucket (`FRONTEND_S3_BUCKET`).
+- The CDK `FrontendStack` (`infra/`) uploads `frontend/dist` to the CDK frontend bucket and
+  invalidates the CloudFront distribution that serves it. It runs by hand, not from a workflow,
+  and the build must come after the foundation deploy, because the build needs the distribution
+  domain. The order is: deploy the foundation stack, copy the outputs, set the Cognito callback and
+  sign-out URLs and `FRONTEND_REDIRECT_URLS`, build with the real `VITE_*` values
+  (`npm run build`, never reuse the placeholder build that infra CI makes), deploy
+  `miniature-ai-dev-frontend` with the approved `cdk deploy`, then check in a browser. The steps
+  are in `infra/README.md` ("Frontend hosting and deploy").
+
+Both paths need the same `VITE_*` values, so they can serve different builds until the cutover.
 
 Manual alternative: run `npm run build` and sync the contents of `dist/` to the target S3 bucket
 configured for static website hosting.

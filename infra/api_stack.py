@@ -41,6 +41,7 @@ class ApiStack(cdk.Stack):
         name_prefix: str,
         stage_name: str,
         frontend_origin: str,
+        distribution_origin: str,
         cognito_user_pool_id: str,
         cognito_client_id: str,
         jobs_table: dynamodb.ITable,
@@ -59,6 +60,9 @@ class ApiStack(cdk.Stack):
             frontend_origin: Origin the browser app is served from,
                 allowed by the API CORS configuration next to the local
                 development origin.
+            distribution_origin: Origin of the CDK CloudFront
+                distribution, allowed by the API CORS configuration as
+                well.
             cognito_user_pool_id: ID of the user pool whose tokens the
                 authorizer accepts, in the `<region>_<id>` form.
             cognito_client_id: App client ID, the `aud` of the ID token.
@@ -77,7 +81,11 @@ class ApiStack(cdk.Stack):
         self._create_api(
             name_prefix=name_prefix,
             stage_name=stage_name,
-            allowed_origins=[frontend_origin, LOCAL_FRONTEND_ORIGIN],
+            allowed_origins=[
+                frontend_origin,
+                LOCAL_FRONTEND_ORIGIN,
+                distribution_origin,
+            ],
             cognito_user_pool_id=cognito_user_pool_id,
             cognito_client_id=cognito_client_id,
         )

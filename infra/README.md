@@ -1,15 +1,17 @@
 # Infrastructure (AWS CDK)
 
-Python AWS CDK app for the miniature-ai-guide infrastructure. It has one `dev` stage and four
-stacks. `FoundationStack` defines the jobs table, four S3 buckets and three SQS queues with
-dead-letter queues, all under new names. `ApiStack` adds three Lambdas (upload URL, upload
+Python AWS CDK app for the miniature-ai-guide infrastructure. It has one `dev` stage and five
+stacks. `FoundationStack` defines the jobs table, four S3 buckets, three SQS queues with
+dead-letter queues, all under new names, and the CloudFront distribution in front of the frontend
+bucket. `ApiStack` adds three Lambdas (upload URL, upload
 confirmation, start job) behind an HTTP API with a JWT authorizer on the existing Cognito user
 pool; the start-job Lambda sends to the new paint queue.
 `WebSocketApiStack` adds the open_connection/close_connection Lambdas behind a WebSocket API with
 `$connect` and `$disconnect` routes; `open_connection` validates the Cognito JWT itself, so the
 routes have no authorizer. `PipelineStack` adds the paint, bedrock and result Lambdas, each fed by
-one of the three queues. The frontend keeps using the existing hand-made resources, which this app
-does not manage. Every infrastructure story is reviewed as a `cdk diff`
+one of the three queues. `FrontendStack` uploads the built frontend to the frontend bucket and
+invalidates the distribution. The live site keeps using the existing hand-made resources, which this
+app does not manage, until a later cutover. Every infrastructure story is reviewed as a `cdk diff`
 on its pull request.
 
 Nothing in this folder creates or changes AWS resources on its own. The account-side setup
@@ -21,20 +23,21 @@ Each class lives in its own module.
 
 | Path | Contents |
 |---|---|
-| `app.py` | `build_app()`: reads the stage from the CDK context and creates the four stacks `miniature-ai-<stage>-foundation`, `miniature-ai-<stage>-api`, `miniature-ai-<stage>-websocket-api` and `miniature-ai-<stage>-pipeline` (the others each depend on the first, and the pipeline stack also on the WebSocket API stack; the API stack takes the jobs table, uploads bucket and paint queue from it, the WebSocket API stack takes the jobs table, the pipeline stack takes the table, three buckets, three queues and the WebSocket stage), passing them the name prefix `miniature-ai-<stage>`, the frontend origin and the Cognito IDs. Runs `build_app().synth()` only when executed as the `app` command of `cdk.json` |
+| `app.py` | `build_app()`: reads the stage from the CDK context and creates the five stacks `miniature-ai-<stage>-foundation`, `miniature-ai-<stage>-api`, `miniature-ai-<stage>-websocket-api`, `miniature-ai-<stage>-pipeline` and `miniature-ai-<stage>-frontend` (the others each depend on the first, and the pipeline stack also on the WebSocket API stack; the API stack takes the jobs table, uploads bucket and paint queue from it, the WebSocket API stack takes the jobs table, the pipeline stack takes the table, three buckets, three queues and the WebSocket stage, the frontend stack takes the frontend bucket and the distribution), passing them the name prefix `miniature-ai-<stage>`, the frontend origin, the distribution origin and the Cognito IDs. The frontend build folder is `frontend/dist` (a missing folder raises, see "Frontend hosting and deploy"). Runs `build_app().synth()` only when executed as the `app` command of `cdk.json` |
 | `stage_config.py` | `StageConfig` (frozen dataclass: `stage`, `account`, `region`, `frontend_origin`, `cognito_user_pool_id`, `cognito_client_id`, `openai_secret_name`) and `load_stage_config(stage)` |
 | `constants.py` | Values both stacks use: the local development origin `http://localhost:5173` and the CORS preflight cache time (3000 s), so the bucket and API CORS lists cannot drift |
 | `constructs/python_lambda.py` | `PythonLambda(scope, id, *, source_dir, environment, timeout_seconds=15)`: a Python 3.12 function (256 MB, 15 s timeout unless `timeout_seconds` says otherwise) with its own log group (one month retention) and its own role (no managed policy, only log writes to that group). The asset is built by local pip bundling, see "Lambda packaging without Docker". The folder has no `__init__.py` on purpose (it would shadow the PyPI `constructs` package) |
-| `api_stack.py` | `ApiStack(scope, id, *, name_prefix, stage_name, frontend_origin, cognito_user_pool_id, cognito_client_id, jobs_table, uploads_bucket, paint_queue)`: the three Lambdas with their roles, the HTTP API `<prefix>-api` with one stage named after the stage (`dev`), the JWT authorizer, the three routes and the output `ApiUrl`. See "API stack" |
+| `api_stack.py` | `ApiStack(scope, id, *, name_prefix, stage_name, frontend_origin, distribution_origin, cognito_user_pool_id, cognito_client_id, jobs_table, uploads_bucket, paint_queue)`: the three Lambdas with their roles, the HTTP API `<prefix>-api` with one stage named after the stage (`dev`), the JWT authorizer, the three routes and the output `ApiUrl`. See "API stack" |
 | `websocket_api_stack.py` | `WebSocketApiStack(scope, id, *, name_prefix, stage_name, cognito_user_pool_id, cognito_client_id, jobs_table)`: the open_connection/close_connection Lambdas with their roles, the WebSocket API `<prefix>-websocket-api` with one stage named after the stage (`dev`), the `$connect`/`$disconnect` routes (no authorizer) and the output `WebSocketApiUrl`. See "WebSocket API stack" |
 | `pipeline_stack.py` | `PipelineStack(scope, id, *, name_prefix, openai_secret_name, jobs_table, uploads_bucket, paint_bucket, static_bucket, paint_queue, guide_creation_queue, result_queue, web_socket_stage)`: the paint, bedrock and result Lambdas with their roles and SQS event sources. See "Pipeline stack" |
-| `foundation_stack.py` | `FoundationStack(scope, id, *, name_prefix, frontend_origin)`: the jobs table `<prefix>-jobs` (key `jobId`, index `connectionId-index`, TTL `ttl`, point-in-time recovery, retained), the buckets `<prefix>-uploads`, `-paint`, `-static` and `-frontend` (private, encrypted, SSL-only, retained; uploads expire after 1 day, paint after 3; CORS on uploads and paint), the queues `<prefix>-paint`, `-guide-creation` and `-result`, each with a `-dlq` queue, and one output per table, bucket and main queue name |
+| `foundation_stack.py` | `FoundationStack(scope, id, *, name_prefix, frontend_origin)`: the jobs table `<prefix>-jobs` (key `jobId`, index `connectionId-index`, TTL `ttl`, point-in-time recovery, retained), the buckets `<prefix>-uploads`, `-paint`, `-static` and `-frontend` (private, encrypted, SSL-only, retained; uploads expire after 1 day, paint after 3; CORS on uploads and paint with `frontend_origin`, localhost and the distribution origin), the CloudFront distribution (OAC) in front of the frontend bucket (`self.distribution`), the queues `<prefix>-paint`, `-guide-creation` and `-result`, each with a `-dlq` queue, and one output per table, bucket and main queue name plus the distribution domain name and ID |
+| `frontend_stack.py` | `FrontendStack(scope, id, *, frontend_bucket, distribution, frontend_dist_path)`: one `BucketDeployment` of the built frontend (`frontend/dist`) into the frontend bucket with a `/*` invalidation of the distribution. See "Frontend hosting and deploy" |
 | `assets/` | The seed files of the static bucket: `prompts/paint_images_prompt.txt`, `prompts/miniature-photo-to-rgb-prompt.md` and `vallejo/vallejo_colors.csv`. Copied byte for byte, see "Seed of the static bucket" |
 | `cdk.json` | `"app": "python app.py"`, the context value `"stage": "dev"` and the default feature flags written by `cdk init` |
 | `requirements.txt` | Exact pins of `aws-cdk-lib` and `constructs` |
 | `requirements-dev.txt` | `-r requirements.txt` and `pytest` |
 | `pytest.ini` | `pythonpath = .` so `pytest infra/tests` works from the repository root |
-| `tests/` | `test_stage_config.py`; `test_foundation_stack.py` (assertions on the synthesised template: table, buckets, queues, outputs, names); `test_python_lambda.py` (the construct and the bundling helper, with `subprocess.run` faked); `test_api_stack.py` (routes, authorizer, CORS, stage, environment and role statements of the three functions); `test_websocket_api_stack.py` (routes, no authorizer, stage, environment and role statements of the two functions); `test_pipeline_stack.py` (event sources, timeouts, environment, role statements, Bedrock ARNs, secret handling); `test_app.py` |
+| `tests/` | `test_stage_config.py`; `test_foundation_stack.py` (assertions on the synthesised template: table, buckets, queues, distribution, outputs, names); `test_frontend_stack.py` (the deployment, its target and invalidation, a missing build folder); `test_python_lambda.py` (the construct and the bundling helper, with `subprocess.run` faked); `test_api_stack.py` (routes, authorizer, CORS, stage, environment and role statements of the three functions); `test_websocket_api_stack.py` (routes, no authorizer, stage, environment and role statements of the two functions); `test_pipeline_stack.py` (event sources, timeouts, environment, role statements, Bedrock ARNs, secret handling); `test_app.py` |
 
 ### Seed of the static bucket
 
@@ -71,7 +74,8 @@ later story switches it over. To try the new API, put its URL into a local, git-
   the app client ID. The pool region is the part of the pool ID before `_`, so it need not equal
   the stack region. The authorizer only proves who the caller is; the handlers still check that the
   job belongs to the caller.
-- **CORS.** Allowed origins are the frontend origin and `http://localhost:5173`; methods `POST`,
+- **CORS.** Allowed origins are the frontend origin, `http://localhost:5173` and the origin of the
+  CloudFront distribution of `FoundationStack` (`distribution_origin`); methods `POST`,
   `PUT` and `OPTIONS`; headers `Authorization` and `Content-Type`; max age 3000 s. With CORS
   configured, API Gateway answers the browser preflight itself, without a JWT, and ignores the CORS
   headers the Lambdas return.
@@ -159,6 +163,92 @@ consumers on one queue are possible (the cutover is a separate change).
 | `bedrock` | `PAINT_BUCKET_NAME`, `STATIC_BUCKET_NAME`, `JOBS_TABLE_NAME`, `RESULT_QUEUE_URL`, `BEDROCK_MODEL_ID` |
 | `result` | `PAINT_BUCKET_NAME`, `STATIC_BUCKET_NAME`, `JOBS_TABLE_NAME`, `VITE_WS_BASE_URL` |
 
+## Frontend hosting and deploy
+
+The CDK-owned site is a CloudFront distribution in front of the private frontend bucket
+`<prefix>-frontend`, both in `FoundationStack`, and `FrontendStack`
+(`miniature-ai-<stage>-frontend`) that uploads the built app. The hand-made bucket, its
+distribution and the `deploy-frontend.yml` sync stay in place until a later cutover, so two deploy
+paths exist for now.
+
+- **Distribution.** Created inside `_create_buckets` of `FoundationStack`, right after the frontend
+  bucket and before the uploads and paint buckets, because their CORS rules need its origin and CDK
+  copies the origin list when a rule is built. Origin access control (OAC) to the bucket,
+  `index.html` as default object, 403 and 404 answered with `/index.html` and status 200, viewers
+  redirected to HTTPS, price class `PriceClass_100` (Europe and North America). The bucket policy
+  allows only `s3:GetObject` for the CloudFront service principal on this distribution. The
+  distribution refers only to the frontend bucket, so there is no circular dependency (a test
+  synthesises the app to prove it).
+- **CORS: hand-made buckets vs CDK-owned buckets.** The CORS rules of the CDK-owned uploads and
+  paint buckets (`foundation_stack.py`) and the CORS of the CDK-owned HTTP API (`api_stack.py`)
+  are set in code and allow `FRONTEND_ORIGIN`, `http://localhost:5173` and the distribution
+  origin, so do not edit them by hand in the console. The CDK frontend and static buckets have no
+  CORS. The manual CORS steps for the hand-made buckets stay valid until the cutover, because the
+  live site still uses those buckets.
+- **Outputs of `FoundationStack`.** `FrontendDistributionDomainName` and `FrontendDistributionId`,
+  next to the existing name outputs.
+- **`FrontendStack(scope, id, *, frontend_bucket, distribution, frontend_dist_path)`.** One
+  `BucketDeployment` of `frontend/dist` into the frontend bucket that invalidates `/*` on the
+  distribution. It has no `name_prefix` (it names no resource) and exports nothing, and
+  `FoundationStack` does not depend on it. It adds the deployment's helper Lambda and role to its
+  stack.
+- **`frontend/dist` must exist.** `build_app()` raises `Cannot find asset` when it is missing, there
+  is no silent skip. `build_app(context, frontend_dist_path)` takes the folder as a test hook.
+- **Frontend configuration.** The pool ID, client ID, Hosted UI domain and redirect URLs are no longer
+  in `frontend/src/auth.js`; they are build-time `VITE_*` values, see "GitHub repository secret and
+  variables" and `frontend/README.md`.
+
+### Before merging to main (GitHub variables)
+
+Create the repository (or environment) variables `COGNITO_HOSTED_UI_DOMAIN` and
+`FRONTEND_REDIRECT_URLS` **before** this change is merged to `main`. This is separate from the
+deploy procedure below, which happens after the merge. `deploy-frontend.yml` runs on every push to
+`main` and now builds these values into the frontend. Without them it fails at "Verify required
+configuration". It fails closed, so no wrong build is shipped, but the existing site is not
+updated until the variables exist.
+
+- `COGNITO_HOSTED_UI_DOMAIN`: the current Hosted UI domain, host name only, no scheme.
+- `FRONTEND_REDIRECT_URLS`: comma-separated; the current frontend origin of the old site plus the
+  local development origin (`localhost`). The distribution origin is added later, in step 4 below.
+
+### Deploy procedure (developer, needs approval)
+
+Nothing here runs from a workflow. The commands touch the shared AWS account, so each AWS step
+needs the developer's explicit approval.
+
+1. **Prerequisites.** The earlier CDK stacks (`PipelineStack` included) are deployed, and the CDK
+   deploy role and the bootstrap roles it assumes allow what `BucketDeployment` and the
+   distribution need: creating the CloudFront distribution and OAC, a Lambda function and role for
+   the custom resource, writes to the frontend bucket, and `cloudfront:CreateInvalidation` on the
+   distribution. The static-bucket seed already uses a `BucketDeployment`, but check the rights
+   for the new distribution and extend them by hand if they are missing (the roles are not managed
+   by CDK, see "Account-side setup"). This was not checked when this was written.
+2. **Deploy the foundation stack first.** `cdk diff`, then `cdk deploy` of
+   `miniature-ai-dev-foundation` by name, as in "Deploy locally against the shared account". The
+   distribution domain does not exist before this deploy, so the real build cannot be made earlier.
+   `build_app()` needs a `frontend/dist` folder even to synthesise this stack, so if none exists
+   run a build with placeholder values for this step only. `FrontendStack` is not deployed here.
+3. **Copy the outputs by hand** (`aws cloudformation describe-stacks`, see above):
+   `FrontendDistributionDomainName` from `miniature-ai-dev-foundation`. It is the CloudFront origin
+   the build and the Cognito URLs below need.
+4. **Cognito and the redirect variable.** Add `https://<distribution domain>` to the callback and
+   sign-out URLs of the app client in the console, in addition to the existing ones (a manual step,
+   no stack does it; until it is done, sign-in on the new domain fails with a redirect mismatch).
+   Add the same value to `FRONTEND_REDIRECT_URLS` (next to the existing entries) and set
+   `COGNITO_HOSTED_UI_DOMAIN` if they do not exist yet, in the repository variables and in your
+   local build environment.
+5. **Build the frontend with the real values**, from `frontend/`, with `VITE_API_BASE_URL`,
+   `VITE_WS_BASE_URL`, `VITE_COGNITO_USER_POOL_ID`, `VITE_COGNITO_CLIENT_ID`,
+   `VITE_COGNITO_HOSTED_UI_DOMAIN` and `VITE_FRONTEND_REDIRECT_URLS` set (in `frontend/.env.local`
+   or in the shell; the redirect URLs include the distribution origin from step 4): `npm ci` and
+   `npm run build`. Rebuild each time: a stale `dist` ships stale assets, and a build made before
+   steps 3 and 4 has no CloudFront origin in it. The CI build uses placeholders and must not be
+   deployed.
+6. **Deploy the frontend stack.** `cdk diff`, then `cdk deploy` of `miniature-ai-dev-frontend` by
+   name. It uploads the `frontend/dist` from step 5 and invalidates the distribution.
+7. **Check in a browser.** The distribution URL renders the upload page, assets load, a refresh
+   returns the app, and sign-in works end to end; the old site still signs in.
+
 ## Configuration
 
 ### Stage and environment
@@ -190,9 +280,14 @@ consumers on one queue are possible (the cutover is a separate change).
   and the docs: CI uses a placeholder in the test and synth steps, and the `diff` job reads the
   repository variable.
 - The stack ids are `miniature-ai-<stage>-foundation`, `miniature-ai-<stage>-api`,
-  `miniature-ai-<stage>-websocket-api` and `miniature-ai-<stage>-pipeline`, so
-  `miniature-ai-dev-foundation`, `miniature-ai-dev-api`, `miniature-ai-dev-websocket-api` and
-  `miniature-ai-dev-pipeline` today.
+  `miniature-ai-<stage>-websocket-api`, `miniature-ai-<stage>-pipeline` and
+  `miniature-ai-<stage>-frontend`, so `miniature-ai-dev-foundation`, `miniature-ai-dev-api`,
+  `miniature-ai-dev-websocket-api`, `miniature-ai-dev-pipeline` and `miniature-ai-dev-frontend`
+  today.
+- `FRONTEND_ORIGIN` stays the origin of the existing site. The origin of the CDK distribution
+  (`https://<distribution domain>`) is added to it, not substituted: the uploads and paint bucket
+  CORS and the HTTP API CORS allow `FRONTEND_ORIGIN`, `http://localhost:5173` and the distribution
+  origin, so the old site keeps working until the cutover.
 
 ### GitHub repository secret and variables
 
@@ -214,11 +309,18 @@ derived from the secret and passed on through `GITHUB_ENV`.
 | Variable | Status | Purpose |
 |---|---|---|
 | `AWS_REGION` | used now | Target region. It already exists and is shared with the deploy workflows |
-| `FRONTEND_ORIGIN` | used now | CloudFront origin of the frontend (a public URL, not sensitive). Read only by the `diff` job; tests and synth use a placeholder. Must be created before the `diff` job can pass |
+| `FRONTEND_ORIGIN` | used now | CloudFront origin of the existing site (a public URL, not sensitive); it stays allowed next to the CDK distribution origin. Read only by the `diff` job; tests and synth use a placeholder. Must be created before the `diff` job can pass |
 | `COGNITO_USER_POOL_ID` | used now | Existing Cognito user pool the API authorizer trusts, in the `<region>_<id>` form. Read only by the `diff` job; tests and synth use a placeholder. Must be created before the `diff` job can pass |
 | `COGNITO_CLIENT_ID` | used now | Existing Cognito app client (the token audience), letters and digits only: a space, line break or hyphen fails the config check, and the error does not print the value. Read only by the `diff` job; tests and synth use a placeholder. Must be created before the `diff` job can pass |
 | `OPENAI_SECRET_NAME` | used now | Name of the Secrets Manager secret with the OpenAI key (a JSON secret with the key `OPENAI_API_KEY`). Read only by the `diff` job; tests and synth use a placeholder. Must be created before the `diff` job can pass |
+| `COGNITO_HOSTED_UI_DOMAIN` | used by `deploy-frontend.yml` | Cognito Hosted UI domain (host name, no scheme), built into the frontend as `VITE_COGNITO_HOSTED_UI_DOMAIN`. Not read by the CDK app. Set once by hand |
+| `FRONTEND_REDIRECT_URLS` | used by `deploy-frontend.yml` | Comma-separated sign-in and sign-out redirect URLs registered on the Cognito app client, built into the frontend as `VITE_FRONTEND_REDIRECT_URLS`. Not read by the CDK app. Set once by hand, after the first deploy it includes the distribution origin |
 | `ALARM_EMAIL` | later stories | Address for alarm notifications. Not read by the app yet |
+
+`COGNITO_USER_POOL_ID` and `COGNITO_CLIENT_ID` are also built into the frontend
+(`VITE_COGNITO_USER_POOL_ID`, `VITE_COGNITO_CLIENT_ID`) by `deploy-frontend.yml`. No workflow
+writes the stack outputs into variables (the default `GITHUB_TOKEN` cannot), so the developer
+copies them by hand after the first deploy, see "Frontend hosting and deploy".
 
 The values of both Cognito variables show in the public `cdk diff` log (the authorizer issuer URL
 holds the pool ID). That is accepted: they are already public in the frontend source.
@@ -241,7 +343,8 @@ pytest infra/tests
 ```
 
 The tests set their own fake account, region, frontend origin, Cognito IDs and secret name, so no AWS variables
-are needed. They also pass the CDK context `aws:cdk:bundling-stacks: []`, so no test runs pip: only
+are needed. They deploy a temporary folder as the frontend build, so they do not need
+`frontend/dist`. They also pass the CDK context `aws:cdk:bundling-stacks: []`, so no test runs pip: only
 the bundling helper is tested, with `subprocess.run` faked. The real bundling runs in `cdk synth`.
 
 ### Synthesise the template
@@ -259,7 +362,11 @@ npm install -g aws-cdk@<pinned-version>
 cdk synth
 ```
 
-`cdk synth` needs no AWS credentials and no real account. Any dummy values for the six variables
+`cdk synth` needs no AWS credentials and no real account, but it needs the built frontend: build
+`frontend/dist` first (`npm ci` and `npm run build` in `frontend/`; placeholder `VITE_*` values are
+enough for a synth, see `frontend/README.md`). `build_app()` stages that folder when it creates
+`FrontendStack`, so a missing `frontend/dist` fails with `Cannot find asset` before any template is
+written; this is on purpose. Any dummy values for the six variables
 work (for the origin, `https://example.cloudfront.net`; for the pool ID, any
 `<region>_<letters>` value; for the secret name, any non-empty text), which is what CI does. Synth also builds the eight Lambda assets: it
 runs `pip install` for each module's `requirements.txt`, so it needs `pip` and network access, and
@@ -322,13 +429,17 @@ troubleshooting the cleanup error itself.
 `.github/workflows/infra_ci.yml` ("Infra CI") runs on pull requests to `main` that touch `infra/**`,
 the eight backend modules the stacks package (`backend/lambda_upload/**`,
 `backend/upload-confirmation/**`, `backend/start_job/**`, `backend/open_connection/**`,
-`backend/close_connection/**`, `backend/paint/**`, `backend/bedrock/**`, `backend/result/**`) or the workflow file, and on `workflow_dispatch`. Runs for the same
-ref cancel each other.
+`backend/close_connection/**`, `backend/paint/**`, `backend/bedrock/**`, `backend/result/**`), the
+frontend (`frontend/**`, because `FrontendStack` deploys its build) or the workflow file, and on
+`workflow_dispatch`. Runs for the same ref cancel each other.
 
 | Job | What it does |
 |---|---|
-| `test-and-synth` | No AWS access and no OIDC token. Python 3.12, Node 24, installs `infra/requirements.txt` and `infra/requirements-dev.txt`, installs the pinned CLI, runs `pytest infra/tests` from the repository root and `cdk synth` in `infra/`. Both use dummy account, region, frontend origin and Cognito values and no repository variables. `cdk synth` runs the real pip bundling of the eight Lambda assets |
-| `diff` | Runs after `test-and-synth`. Assumes the read-only role through OIDC and runs `cdk diff`, which bundles the assets the same way (it needs `pip` and network access on the runner) |
+| `test-and-synth` | No AWS access and no OIDC token. Python 3.12, Node 24, installs `infra/requirements.txt` and `infra/requirements-dev.txt`, installs the pinned CLI, builds the frontend (`npm ci`, `npm run build` in `frontend/`, placeholder `VITE_*` values), runs `pytest infra/tests` from the repository root and `cdk synth` in `infra/`. Both use dummy account, region, frontend origin and Cognito values and no repository variables. `cdk synth` runs the real pip bundling of the eight Lambda assets |
+| `diff` | Runs after `test-and-synth`. Builds the frontend the same way (the diff also synthesises, and synth fails without `frontend/dist`), assumes the read-only role through OIDC and runs `cdk diff`, which bundles the assets the same way (it needs `pip` and network access on the runner) |
+
+The CI build uses placeholder `VITE_*` values and is never deployed. The build that is deployed is
+made by the developer with the real values, see "Frontend hosting and deploy".
 
 The first step of the `diff` job decides whether the later steps run, and prints a distinct notice
 when it skips them. The job is green in these three skip cases:

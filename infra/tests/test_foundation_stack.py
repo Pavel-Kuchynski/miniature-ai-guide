@@ -14,6 +14,7 @@ FAKE_REGION = "eu-west-1"
 NAME_PREFIX = "miniature-ai-dev"
 FRONTEND_ORIGIN = "https://example.cloudfront.net"
 LOCAL_ORIGIN = "http://localhost:5173"
+CLOUDFRONT_PRINCIPAL = "cloudfront.amazonaws.com"
 
 TABLE_NAME = f"{NAME_PREFIX}-jobs"
 UPLOADS_BUCKET = f"{NAME_PREFIX}-uploads"
@@ -78,6 +79,34 @@ def _bucket(template: Template, name: str) -> tuple[str, dict[str, Any]]:
 
 def _queue(template: Template, name: str) -> tuple[str, dict[str, Any]]:
     return _find_by_name(template, "AWS::SQS::Queue", "QueueName", name)
+
+
+def _distribution(template: Template) -> tuple[str, dict[str, Any]]:
+    found = template.find_resources("AWS::CloudFront::Distribution")
+    assert len(found) == 1, list(found)
+    return next(iter(found.items()))
+
+
+def _distribution_origin(template: Template) -> dict[str, Any]:
+    """Return the CloudFormation form of `https://<distribution domain>`."""
+    distribution_id, _ = _distribution(template)
+    return {
+        "Fn::Join": [
+            "",
+            ["https://", {"Fn::GetAtt": [distribution_id, "DomainName"]}],
+        ]
+    }
+
+
+def _frontend_policy_statements(template: Template) -> list[dict[str, Any]]:
+    bucket_id, _ = _bucket(template, FRONTEND_BUCKET)
+    policies = template.find_resources(
+        "AWS::S3::BucketPolicy",
+        {"Properties": {"Bucket": {"Ref": bucket_id}}},
+    )
+    assert len(policies) == 1
+    policy = next(iter(policies.values()))
+    return policy["Properties"]["PolicyDocument"]["Statement"]
 
 
 def _table(template: Template) -> dict[str, Any]:
@@ -248,15 +277,20 @@ def test_bucket_lifecycle_expires_only_uploads_and_paint(
         assert configuration == {"Rules": expected_rules}
 
 
-def test_uploads_bucket_allows_put_from_both_origins(template):
+def test_uploads_bucket_allows_put_from_all_three_origins(template):
     _, bucket = _bucket(template, UPLOADS_BUCKET)
 
     rules = bucket["Properties"]["CorsConfiguration"]["CorsRules"]
 
+    distribution_origin = _distribution_origin(template)
     assert rules == [
         {
             "AllowedMethods": ["PUT"],
-            "AllowedOrigins": [FRONTEND_ORIGIN, LOCAL_ORIGIN],
+            "AllowedOrigins": [
+                FRONTEND_ORIGIN,
+                LOCAL_ORIGIN,
+                distribution_origin,
+            ],
             "AllowedHeaders": ["Content-Type"],
             "ExposedHeaders": ["ETag"],
             "MaxAge": 3000,
@@ -264,15 +298,20 @@ def test_uploads_bucket_allows_put_from_both_origins(template):
     ]
 
 
-def test_paint_bucket_allows_get_from_both_origins(template):
+def test_paint_bucket_allows_get_from_all_three_origins(template):
     _, bucket = _bucket(template, PAINT_BUCKET)
 
     rules = bucket["Properties"]["CorsConfiguration"]["CorsRules"]
 
+    distribution_origin = _distribution_origin(template)
     assert rules == [
         {
             "AllowedMethods": ["GET"],
-            "AllowedOrigins": [FRONTEND_ORIGIN, LOCAL_ORIGIN],
+            "AllowedOrigins": [
+                FRONTEND_ORIGIN,
+                LOCAL_ORIGIN,
+                distribution_origin,
+            ],
             "AllowedHeaders": ["*"],
             "ExposedHeaders": ["Content-Type", "Content-Length"],
             "MaxAge": 3000,
@@ -381,6 +420,7 @@ def test_stack_outputs_the_table_buckets_and_main_queues(template):
     outputs = template.to_json()["Outputs"]
 
     table_id = next(iter(template.find_resources("AWS::DynamoDB::Table")))
+    distribution_id, _ = _distribution(template)
     expected_values = (
         [{"Ref": table_id}]
         + [{"Ref": _bucket(template, name)[0]} for name in BUCKET_NAMES]
@@ -388,10 +428,26 @@ def test_stack_outputs_the_table_buckets_and_main_queues(template):
             {"Fn::GetAtt": [_queue(template, name)[0], "QueueName"]}
             for name in MAIN_QUEUE_NAMES
         ]
+        + [
+            {"Fn::GetAtt": [distribution_id, "DomainName"]},
+            {"Ref": distribution_id},
+        ]
     )
     actual_values = [output["Value"] for output in outputs.values()]
-    assert len(outputs) == 8
+    assert len(outputs) == 10
     assert sorted(actual_values, key=str) == sorted(expected_values, key=str)
+
+
+def test_stack_outputs_the_distribution_domain_name_and_id(template):
+    outputs = template.to_json()["Outputs"]
+    distribution_id, _ = _distribution(template)
+
+    assert outputs["FrontendDistributionDomainName"]["Value"] == {
+        "Fn::GetAtt": [distribution_id, "DomainName"]
+    }
+    assert outputs["FrontendDistributionId"]["Value"] == {
+        "Ref": distribution_id
+    }
 
 
 def test_stack_outputs_have_no_export_names(template):
@@ -414,3 +470,143 @@ def test_resource_names_contain_no_account_id(template):
     names = _all_resource_names(template)
 
     assert [name for name in names if re.search(r"\d{12}", name)] == []
+
+
+def test_frontend_distribution_uses_origin_access_control(template):
+    _, distribution = _distribution(template)
+    bucket_id, _ = _bucket(template, FRONTEND_BUCKET)
+    controls = template.find_resources("AWS::CloudFront::OriginAccessControl")
+
+    assert len(controls) == 1
+    control_id, control = next(iter(controls.items()))
+    config = control["Properties"]["OriginAccessControlConfig"]
+    assert config["OriginAccessControlOriginType"] == "s3"
+    assert config["SigningBehavior"] == "always"
+    assert config["SigningProtocol"] == "sigv4"
+    origins = distribution["Properties"]["DistributionConfig"]["Origins"]
+    assert len(origins) == 1
+    assert origins[0]["OriginAccessControlId"] == {
+        "Fn::GetAtt": [control_id, "Id"]
+    }
+    assert origins[0]["DomainName"] == {
+        "Fn::GetAtt": [bucket_id, "RegionalDomainName"]
+    }
+    assert origins[0]["S3OriginConfig"] == {"OriginAccessIdentity": ""}
+
+
+def test_frontend_distribution_uses_the_cheapest_deliberate_price_class(
+    template,
+):
+    _, distribution = _distribution(template)
+
+    config = distribution["Properties"]["DistributionConfig"]
+
+    assert config["PriceClass"] == "PriceClass_100"
+
+
+def test_frontend_distribution_serves_index_html_at_the_root(template):
+    _, distribution = _distribution(template)
+
+    config = distribution["Properties"]["DistributionConfig"]
+
+    assert config["DefaultRootObject"] == "index.html"
+
+
+def test_frontend_distribution_maps_403_and_404_to_index_html(template):
+    _, distribution = _distribution(template)
+
+    config = distribution["Properties"]["DistributionConfig"]
+
+    assert sorted(config["CustomErrorResponses"], key=str) == [
+        {
+            "ErrorCode": 403,
+            "ResponseCode": 200,
+            "ResponsePagePath": "/index.html",
+        },
+        {
+            "ErrorCode": 404,
+            "ResponseCode": 200,
+            "ResponsePagePath": "/index.html",
+        },
+    ]
+
+
+def test_frontend_distribution_redirects_http_to_https(template):
+    _, distribution = _distribution(template)
+
+    config = distribution["Properties"]["DistributionConfig"]
+
+    behavior = config["DefaultCacheBehavior"]
+    assert behavior["ViewerProtocolPolicy"] == "redirect-to-https"
+
+
+def test_frontend_bucket_policy_lets_only_this_distribution_read(template):
+    distribution_id, _ = _distribution(template)
+    bucket_id, _ = _bucket(template, FRONTEND_BUCKET)
+
+    statements = _frontend_policy_statements(template)
+
+    allows = [s for s in statements if s["Effect"] == "Allow"]
+    assert len(allows) == 1
+    allow = allows[0]
+    assert allow["Principal"] == {"Service": CLOUDFRONT_PRINCIPAL}
+    assert allow["Action"] == "s3:GetObject"
+    assert allow["Resource"] == {
+        "Fn::Join": [
+            "",
+            [{"Fn::GetAtt": [bucket_id, "Arn"]}, "/*"],
+        ]
+    }
+    source_arn = allow["Condition"]["StringEquals"]["AWS:SourceArn"]
+    assert source_arn == {
+        "Fn::Join": [
+            "",
+            [
+                "arn:",
+                {"Ref": "AWS::Partition"},
+                ":cloudfront::",
+                {"Ref": "AWS::AccountId"},
+                ":distribution/",
+                {"Ref": distribution_id},
+            ],
+        ]
+    }
+
+
+def test_frontend_bucket_policy_has_no_public_or_other_principal(template):
+    statements = _frontend_policy_statements(template)
+
+    allowed_principals = [
+        s["Principal"] for s in statements if s["Effect"] == "Allow"
+    ]
+
+    assert allowed_principals == [{"Service": CLOUDFRONT_PRINCIPAL}]
+    assert "*" not in allowed_principals
+    assert {"AWS": "*"} not in allowed_principals
+
+
+def test_frontend_bucket_policy_keeps_the_tls_only_deny(template):
+    statements = _frontend_policy_statements(template)
+
+    assert [
+        s
+        for s in statements
+        if s["Effect"] == "Deny"
+        and s.get("Condition") == {"Bool": {"aws:SecureTransport": "false"}}
+    ]
+
+
+def test_stack_synthesises_without_a_circular_reference():
+    app = cdk.App()
+    stack = FoundationStack(
+        app,
+        "cycle-check",
+        name_prefix=NAME_PREFIX,
+        frontend_origin=FRONTEND_ORIGIN,
+        env=cdk.Environment(account=FAKE_ACCOUNT, region=FAKE_REGION),
+    )
+
+    # A cycle between the CORS rule and the distribution makes this raise.
+    assembly = app.synth()
+
+    assert assembly.get_stack_by_name(stack.stack_name) is not None
