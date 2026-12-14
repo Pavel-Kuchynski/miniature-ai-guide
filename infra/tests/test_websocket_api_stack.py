@@ -206,6 +206,36 @@ def test_websocket_api_has_one_stage_named_dev_and_auto_deploy(
     assert properties["AutoDeploy"] is True
 
 
+ACCESS_LOG_FORMAT = {
+    "requestId": "$context.requestId",
+    "ip": "$context.identity.sourceIp",
+    "requestTime": "$context.requestTime",
+    "routeKey": "$context.routeKey",
+    "status": "$context.status",
+    "errorMessage": "$context.error.message",
+}
+
+
+def _assert_access_logs_go_to_a_30_day_log_group(template, stage):
+    """Check the stage logs JSON access logs to a 30-day log group."""
+    settings = stage["Properties"]["AccessLogSettings"]
+    log_group_id = settings["DestinationArn"]["Fn::GetAtt"][0]
+    log_group = template.to_json()["Resources"][log_group_id]
+    assert log_group["Type"] == "AWS::Logs::LogGroup"
+    assert log_group["Properties"]["RetentionInDays"] == 30
+    assert json.loads(settings["Format"]) == ACCESS_LOG_FORMAT
+
+
+def test_websocket_stage_writes_access_logs_to_a_30_day_log_group(
+    websocket_api_template,
+):
+    _, stage = _only(websocket_api_template, "AWS::ApiGatewayV2::Stage")
+
+    _assert_access_logs_go_to_a_30_day_log_group(
+        websocket_api_template, stage
+    )
+
+
 def test_websocket_api_url_output_matches_the_stage_url(
     websocket_api_template,
 ):

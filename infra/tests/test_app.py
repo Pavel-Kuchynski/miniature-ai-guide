@@ -1,3 +1,5 @@
+import aws_cdk as cdk
+import cdk_nag
 import pytest
 
 from app import build_app
@@ -37,6 +39,7 @@ def test_build_app_creates_all_stacks_when_stage_is_dev(dist_path):
         "miniature-ai-dev-frontend",
         "miniature-ai-dev-websocket-api",
         "miniature-ai-dev-pipeline",
+        "miniature-ai-dev-monitoring",
     ]
     for stack in stacks:
         assert stack.environment.account == FAKE_ACCOUNT
@@ -73,6 +76,33 @@ def test_build_app_makes_the_pipeline_stack_depend_on_the_foundation_and_websock
     dependency_ids = [d.id for d in pipeline_stack.dependencies]
     assert "miniature-ai-dev-foundation" in dependency_ids
     assert "miniature-ai-dev-websocket-api" in dependency_ids
+
+
+def test_build_app_makes_the_monitoring_stack_depend_on_the_foundation_and_pipeline_stacks(dist_path):
+    app = build_app(DEV_CONTEXT, dist_path)
+
+    monitoring_stack = app.synth().get_stack_by_name(
+        "miniature-ai-dev-monitoring"
+    )
+
+    dependency_ids = [d.id for d in monitoring_stack.dependencies]
+    assert "miniature-ai-dev-foundation" in dependency_ids
+    assert "miniature-ai-dev-pipeline" in dependency_ids
+
+
+def test_build_app_creates_ten_alarms_in_the_monitoring_stack(dist_path):
+    app = build_app(DEV_CONTEXT, dist_path)
+
+    template = app.synth().get_stack_by_name(
+        "miniature-ai-dev-monitoring"
+    ).template
+
+    alarms = [
+        resource
+        for resource in template["Resources"].values()
+        if resource["Type"] == "AWS::CloudWatch::Alarm"
+    ]
+    assert len(alarms) == 10
 
 
 def test_build_app_passes_the_cognito_ids_to_the_authorizer(dist_path):
@@ -219,3 +249,58 @@ def test_build_app_fails_the_synth_when_the_dist_folder_is_missing(tmp_path):
 def test_build_app_raises_when_stage_is_not_set(dist_path):
     with pytest.raises(ValueError, match="dev"):
         build_app({}, dist_path)
+
+
+# Of the tests below, only the "switch is one" test failed before the
+# switch existed. The "unset", "not one" and "template unchanged" tests
+# passed at once: they guard against an always-on aspect, which the
+# first version of the code never had.
+def _nag_aspects(app):
+    return [
+        aspect
+        for aspect in cdk.Aspects.of(app).all
+        if isinstance(aspect, cdk_nag.AwsSolutionsChecks)
+    ]
+
+
+def test_build_app_applies_no_cdk_nag_aspect_when_the_switch_is_unset(
+    dist_path, monkeypatch
+):
+    monkeypatch.delenv("CDK_NAG", raising=False)
+
+    app = build_app(DEV_CONTEXT, dist_path)
+
+    assert _nag_aspects(app) == []
+
+
+def test_build_app_applies_no_cdk_nag_aspect_when_the_switch_is_not_one(
+    dist_path, monkeypatch
+):
+    monkeypatch.setenv("CDK_NAG", "0")
+
+    app = build_app(DEV_CONTEXT, dist_path)
+
+    assert _nag_aspects(app) == []
+
+
+def test_build_app_applies_the_cdk_nag_aspect_when_the_switch_is_one(
+    dist_path, monkeypatch
+):
+    monkeypatch.setenv("CDK_NAG", "1")
+
+    app = build_app(DEV_CONTEXT, dist_path)
+
+    assert len(_nag_aspects(app)) == 1
+
+
+def test_cdk_nag_switch_does_not_change_the_template(
+    dist_path, monkeypatch
+):
+    monkeypatch.delenv("CDK_NAG", raising=False)
+    plain = build_app(DEV_CONTEXT, dist_path).synth()
+    monkeypatch.setenv("CDK_NAG", "1")
+    checked = build_app(DEV_CONTEXT, dist_path).synth()
+
+    for stack in plain.stacks:
+        other = checked.get_stack_by_name(stack.stack_name)
+        assert other.template == stack.template

@@ -24,8 +24,8 @@ name: Deploy CDK
 #     2. build a placeholder frontend/dist (placeholder VITE_* values, only so
 #        that `cdk` can synthesise)
 #     3. assume the CDK deploy role (OIDC)
-#     4. phase 1: `cdk deploy` of the foundation, api, websocket-api and
-#        pipeline stacks, outputs written to a file
+#     4. phase 1: `cdk deploy` of the foundation, api, websocket-api,
+#        pipeline and monitoring stacks, outputs written to a file
 #     5. read ApiUrl and WebSocketApiUrl from the outputs file (the run fails
 #        if either is missing or empty)
 #     6. build the real frontend with those URLs and the Cognito values
@@ -339,6 +339,7 @@ jobs:
             miniature-ai-dev-api \
             miniature-ai-dev-websocket-api \
             miniature-ai-dev-pipeline \
+            miniature-ai-dev-monitoring \
             --require-approval never \
             --outputs-file cdk-outputs.json
 

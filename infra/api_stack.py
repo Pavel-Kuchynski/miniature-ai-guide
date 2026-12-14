@@ -12,6 +12,7 @@ from aws_cdk import aws_iam as iam
 from aws_cdk import aws_s3 as s3
 from aws_cdk import aws_sqs as sqs
 
+from access_logs import enable_access_logs
 from constants import CORS_MAX_AGE_SECONDS, LOCAL_FRONTEND_ORIGIN
 from constructs import Construct
 from constructs.python_lambda import PythonLambda
@@ -206,6 +207,7 @@ class ApiStack(cdk.Stack):
             stage_name=stage_name,
             auto_deploy=True,
         )
+        enable_access_logs(self, stage)
         # The pool ID starts with the region of the pool, which need not
         # be the region of this stack.
         pool_region = cognito_user_pool_id.split("_", 1)[0]

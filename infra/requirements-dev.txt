@@ -1,2 +1,5 @@
 -r requirements.txt
 pytest>=7.0.0,<8.0.0
+# Exact pin: cdk-nag 3.x fails with aws-cdk-lib 2.278.0. Tests import
+# cdk_nag, so revisit this pin together with the aws-cdk-lib pin.
+cdk-nag==2.38.2

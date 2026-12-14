@@ -1,5 +1,6 @@
 """CDK app entry point, run by the `app` command in cdk.json."""
 
+import os
 from pathlib import Path
 from typing import Any
 
@@ -8,11 +9,16 @@ import aws_cdk as cdk
 from api_stack import ApiStack
 from foundation_stack import FoundationStack
 from frontend_stack import FrontendStack
+from monitoring_stack import MonitoringStack
 from pipeline_stack import PipelineStack
 from stage_config import load_stage_config
 from websocket_api_stack import WebSocketApiStack
 
 __all__ = ["build_app"]
+
+# Set to "1" to run the cdk-nag AwsSolutions checks during synth. Off by
+# default: the findings are a report, not a gate (see infra_ci.yml).
+CDK_NAG_VARIABLE = "CDK_NAG"
 
 # The folder `npm run build` writes; it must exist at synth time.
 FRONTEND_DIST_DIR = Path(__file__).resolve().parents[1] / "frontend" / "dist"
@@ -27,6 +33,7 @@ def build_app(
     The stage is read from the CDK context (cdk.json or `-c stage=`).
     `context` and `frontend_dist_path` are only for tests; the CDK CLI
     supplies the context and the default folder is the real build.
+    With `CDK_NAG=1` in the environment the cdk-nag checks also run.
     """
     app = cdk.App(context=context)
     config = load_stage_config(app.node.try_get_context("stage"))
@@ -93,7 +100,41 @@ def build_app(
         env=env,
     )
     frontend.add_stack_dependency(foundation)
+    if os.environ.get(CDK_NAG_VARIABLE) == "1":
+        _add_cdk_nag(app)
+    monitoring = MonitoringStack(
+        app,
+        f"{name_prefix}-monitoring",
+        name_prefix=name_prefix,
+        paint_queue=foundation.paint_queue,
+        dead_letter_queues={
+            "paint": foundation.paint_queue.dead_letter_queue.queue,
+            "guide_creation": (
+                foundation.guide_creation_queue.dead_letter_queue.queue
+            ),
+            "result": foundation.result_queue.dead_letter_queue.queue,
+        },
+        lambda_functions={
+            "paint": pipeline.paint.function,
+            "bedrock": pipeline.bedrock.function,
+            "result": pipeline.result.function,
+        },
+        env=env,
+    )
+    monitoring.add_stack_dependency(foundation)
+    monitoring.add_stack_dependency(pipeline)
     return app
+
+
+def _add_cdk_nag(app: cdk.App) -> None:
+    """Add the cdk-nag AwsSolutions checks to every stack of `app`.
+
+    The import is local so a normal synth, deploy or test run does not
+    need the package.
+    """
+    from cdk_nag import AwsSolutionsChecks
+
+    cdk.Aspects.of(app).add(AwsSolutionsChecks(verbose=True))
 
 
 if __name__ == "__main__":
