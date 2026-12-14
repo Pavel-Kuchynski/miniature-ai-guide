@@ -1,0 +1,387 @@
+name: Deploy CDK
+
+# Deploys all CDK stacks of infra/ (the single deploy workflow of the CDK
+# migration). Runs after every push to main that touches backend/, frontend/,
+# infra/ or this file (changes to *.md files alone do not trigger it), or on
+# demand via workflow_dispatch. Jobs run in order: test -> deploy.
+#
+#   test    No AWS access. Copy of the test jobs of run_unit_tests.yml (the
+#           backend modules with a tests/ folder, the frontend unit tests)
+#           plus `pytest infra/tests`. Copied, not reused, because no workflow
+#           defines workflow_call. Add a new backend module here too if the
+#           discovery step does not pick it up.
+#   deploy  Runs in the `production` GitHub environment: the required
+#           reviewers of that environment approve the run, and that approval
+#           is the only gate, so `cdk deploy` runs with
+#           `--require-approval never`. The job assumes the CDK deploy role
+#           via OIDC (no static keys).
+#
+# --- Order of the deploy job (two phases) -----------------------------------
+#   `cdk` synthesises the whole app and the FrontendStack needs frontend/dist,
+#   so the frontend must be built before any `cdk` command. The real VITE_*
+#   API and WebSocket URLs exist only after the backend stacks are deployed.
+#   Order:
+#     1. verify the required configuration
+#     2. build a placeholder frontend/dist (placeholder VITE_* values, only so
+#        that `cdk` can synthesise)
+#     3. assume the CDK deploy role (OIDC)
+#     4. phase 1: `cdk deploy` of the foundation, api, websocket-api and
+#        pipeline stacks, outputs written to a file
+#     5. read ApiUrl and WebSocketApiUrl from the outputs file (the run fails
+#        if either is missing or empty)
+#     6. build the real frontend with those URLs and the Cognito values
+#     7. phase 2: `cdk deploy` of the frontend stack
+#   A failed stack update is rolled back by CloudFormation (the CLI default);
+#   stacks deployed earlier in the run stay deployed, the next run converges.
+#
+# --- Old workflows run on the same merge --------------------------------------
+#   The old deploy_*.yml workflows and deploy-frontend.yml also run on the
+#   same merge to main (each with its own paths filter). They update the
+#   hand-made resources (Lambdas by name, the hand-made frontend bucket), not
+#   the CDK stacks. Both paths stay until the cutover (CDK S9).
+#
+# --- Required GitHub configuration ------------------------------------------
+#   - environment `production`   with required reviewers (Settings >
+#                           Environments). Create it BEFORE the first run:
+#                           a missing environment is created without
+#                           reviewers, i.e. without an approval gate.
+#   - secret CDK_DEPLOY_ROLE_ARN   IAM role to assume via OIDC. Its trust
+#                           must allow the `environment:production` subject
+#                           of this repository. The account ID is derived
+#                           from the ARN and masked, like in infra_ci.yml.
+#   - variable AWS_REGION   target region
+#   - variable FRONTEND_ORIGIN   CloudFront origin of the frontend
+#   - variable COGNITO_USER_POOL_ID, COGNITO_CLIENT_ID,
+#     COGNITO_HOSTED_UI_DOMAIN   Cognito values (also built into the frontend)
+#   - variable FRONTEND_REDIRECT_URLS   allowed sign-in redirect URLs, built
+#                           into the frontend; it must contain the CloudFront
+#                           origin or sign-in fails on that site
+#   - variable OPENAI_SECRET_NAME   Secrets Manager name of the OpenAI key
+#   The variables VITE_API_BASE_URL and VITE_WS_BASE_URL are not read here:
+#   the URLs come from the stack outputs.
+#   The one-time account setup (bootstrap and the role) is a manual step.
+#
+# --- Manual trigger ----------------------------------------------------------
+#   Actions tab > "Deploy CDK" > "Run workflow" > start from main; other
+#   branches run tests only > Run. The `deploy` job has
+#   `if: github.ref == 'refs/heads/main'`, so a run from another branch runs
+#   the test jobs (dry run) and skips `deploy`. The `production` environment
+#   is also restricted to main in GitHub settings (Settings > Environments >
+#   Deployment branches; manual step, defence in depth).
+#   (Equivalent CLI: `gh workflow run deploy.yml`)
+#
+# --- Known limit ---------------------------------------------------------------
+#   If `discover-modules` finds no backend module, `test` is skipped and
+#   `deploy` is skipped silently with it (a skipped needed job skips its
+#   dependants). This cannot happen today: eight modules have a tests/ folder.
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "backend/**"
+      - "frontend/**"
+      - "infra/**"
+      - ".github/workflows/deploy.yml"
+      - "!**/*.md"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: deploy-cdk
+  cancel-in-progress: false
+
+env:
+  FRONTEND_DIR: frontend
+  # Keep equal to CDK_CLI_VERSION in infra_ci.yml (no shared env between workflows).
+  CDK_CLI_VERSION: "2.1149.0"
+
+jobs:
+  discover-modules:
+    name: Discover backend modules
+    runs-on: ubuntu-latest
+    outputs:
+      modules: ${{ steps.find.outputs.modules }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Find backend modules with tests
+        id: find
+        shell: bash
+        run: |
+          modules="[]"
+          if [ -d backend ]; then
+            modules=$(find backend -mindepth 1 -maxdepth 1 -type d -exec test -d '{}/tests' \; -print \
+              | jq -R -s -c 'split("\n") | map(select(length > 0))')
+          fi
+          echo "modules=${modules}" >> "$GITHUB_OUTPUT"
+          echo "Discovered modules: ${modules}"
+
+  test:
+    name: Run tests (${{ matrix.module }})
+    needs: discover-modules
+    if: needs.discover-modules.outputs.modules != '[]'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        module: ${{ fromJson(needs.discover-modules.outputs.modules) }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies for ${{ matrix.module }}
+        working-directory: ${{ matrix.module }}
+        run: |
+          python -m pip install --upgrade pip
+          if [ -f requirements.txt ]; then
+            pip install -r requirements.txt
+          fi
+          if [ -f requirements-dev.txt ]; then
+            pip install -r requirements-dev.txt
+          fi
+
+      - name: Run unit tests for ${{ matrix.module }}
+        working-directory: ${{ matrix.module }}
+        run: |
+          # Use pytest if available (handles both pytest and unittest tests), otherwise fall back to unittest
+          if [ -f requirements-dev.txt ] || python -c "import pytest" 2>/dev/null; then
+            python -m pytest tests/ -v
+          else
+            python -m unittest discover -s tests
+          fi
+
+  frontend-test:
+    name: Run frontend unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Install frontend dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Run frontend unit tests
+        working-directory: frontend
+        run: npm test
+
+  infra-test:
+    name: Run infra unit tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r infra/requirements.txt -r infra/requirements-dev.txt
+
+      - name: Run infra unit tests
+        env:
+          # Placeholder values: the tests need no real account.
+          AWS_ACCOUNT_ID: "123456789012"
+          AWS_REGION: eu-west-1
+          FRONTEND_ORIGIN: https://example.cloudfront.net
+          COGNITO_USER_POOL_ID: eu-west-1_Placeholder
+          COGNITO_CLIENT_ID: placeholderclientid
+          OPENAI_SECRET_NAME: placeholder-secret-name
+        run: pytest infra/tests
+
+  deploy:
+    name: Deploy CDK stacks
+    needs: [test, frontend-test, infra-test]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    # Required reviewers of this environment approve the run (see the header).
+    environment: production
+    permissions:
+      id-token: write # required to request the OIDC token for AWS auth (deploy job only)
+      contents: read
+    steps:
+      - name: Verify required configuration
+        env:
+          # A secret: GitHub shows *** for it in the step header.
+          DEPLOY_ROLE_ARN: ${{ secrets.CDK_DEPLOY_ROLE_ARN }}
+          REGION: ${{ vars.AWS_REGION }}
+          FRONTEND_ORIGIN_VALUE: ${{ vars.FRONTEND_ORIGIN }}
+          USER_POOL_ID: ${{ vars.COGNITO_USER_POOL_ID }}
+          CLIENT_ID: ${{ vars.COGNITO_CLIENT_ID }}
+          HOSTED_UI_DOMAIN: ${{ vars.COGNITO_HOSTED_UI_DOMAIN }}
+          REDIRECT_URLS: ${{ vars.FRONTEND_REDIRECT_URLS }}
+          OPENAI_SECRET: ${{ vars.OPENAI_SECRET_NAME }}
+        run: |
+          if [ -z "${DEPLOY_ROLE_ARN}" ]; then
+            echo "::error::Repo secret CDK_DEPLOY_ROLE_ARN is not set."
+            exit 1
+          fi
+          if [ -z "${REGION}" ]; then
+            echo "::error::Repo variable AWS_REGION is not set."
+            exit 1
+          fi
+          if [ -z "${FRONTEND_ORIGIN_VALUE}" ]; then
+            echo "::error::Repo variable FRONTEND_ORIGIN is not set."
+            exit 1
+          fi
+          if [ -z "${USER_POOL_ID}" ]; then
+            echo "::error::Repo variable COGNITO_USER_POOL_ID is not set."
+            exit 1
+          fi
+          if [ -z "${CLIENT_ID}" ]; then
+            echo "::error::Repo variable COGNITO_CLIENT_ID is not set."
+            exit 1
+          fi
+          if [ -z "${HOSTED_UI_DOMAIN}" ]; then
+            echo "::error::Repo variable COGNITO_HOSTED_UI_DOMAIN is not set."
+            exit 1
+          fi
+          if [ -z "${REDIRECT_URLS}" ]; then
+            echo "::error::Repo variable FRONTEND_REDIRECT_URLS is not set."
+            exit 1
+          fi
+          if [ -z "${OPENAI_SECRET}" ]; then
+            echo "::error::Repo variable OPENAI_SECRET_NAME is not set."
+            exit 1
+          fi
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r infra/requirements.txt
+
+      - name: Install CDK CLI
+        run: npm install -g "aws-cdk@${CDK_CLI_VERSION}"
+
+      # frontend/dist must exist before any `cdk` command, because the CDK app
+      # reads it when it synthesises. The real build comes after phase 1.
+      - name: Build the frontend (placeholder VITE_* values)
+        working-directory: ${{ env.FRONTEND_DIR }}
+        env:
+          # Placeholder values: only so that `cdk` can synthesise; the real build replaces it.
+          VITE_API_BASE_URL: https://api.example.com
+          VITE_WS_BASE_URL: wss://ws.example.com
+          VITE_COGNITO_USER_POOL_ID: eu-west-1_Placeholder
+          VITE_COGNITO_CLIENT_ID: placeholderclientid
+          VITE_COGNITO_HOSTED_UI_DOMAIN: placeholder.auth.eu-west-1.amazoncognito.com
+          VITE_FRONTEND_REDIRECT_URLS: https://example.cloudfront.net/
+        run: |
+          npm ci
+          npm run build
+
+      - name: Derive and mask the account ID
+        env:
+          DEPLOY_ROLE_ARN: ${{ secrets.CDK_DEPLOY_ROLE_ARN }}
+        run: |
+          # The account ID is field 5 of the role ARN. Mask it before anything
+          # else and never print it. An empty value passed to ::add-mask:: is
+          # a problem, so check first.
+          IFS=: read -r _ _ _ _ account_id _ <<< "${DEPLOY_ROLE_ARN}"
+          if [ -z "${account_id}" ]; then
+            echo "::error::Could not read the account ID from the secret CDK_DEPLOY_ROLE_ARN: it is not a valid role ARN."
+            exit 1
+          fi
+          echo "::add-mask::${account_id}"
+          echo "AWS_ACCOUNT_ID=${account_id}" >> "$GITHUB_ENV"
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.CDK_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+          mask-aws-account-id: true
+
+      # Phase 1: the backend stacks. Explicit names, not --all: the frontend
+      # stack comes after the real frontend build.
+      - name: Deploy the backend stacks
+        working-directory: infra
+        env:
+          # AWS_ACCOUNT_ID is already set by the derive step (GITHUB_ENV).
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          FRONTEND_ORIGIN: ${{ vars.FRONTEND_ORIGIN }}
+          COGNITO_USER_POOL_ID: ${{ vars.COGNITO_USER_POOL_ID }}
+          COGNITO_CLIENT_ID: ${{ vars.COGNITO_CLIENT_ID }}
+          OPENAI_SECRET_NAME: ${{ vars.OPENAI_SECRET_NAME }}
+        run: |
+          cdk deploy \
+            miniature-ai-dev-foundation \
+            miniature-ai-dev-api \
+            miniature-ai-dev-websocket-api \
+            miniature-ai-dev-pipeline \
+            --require-approval never \
+            --outputs-file cdk-outputs.json
+
+      - name: Read the API and WebSocket URLs from the stack outputs
+        id: outputs
+        working-directory: infra
+        run: |
+          if [ ! -s cdk-outputs.json ]; then
+            echo "::error::The CDK outputs file cdk-outputs.json is missing or empty."
+            exit 1
+          fi
+          api_url=$(jq -r '.["miniature-ai-dev-api"].ApiUrl // empty' cdk-outputs.json)
+          ws_url=$(jq -r '.["miniature-ai-dev-websocket-api"].WebSocketApiUrl // empty' cdk-outputs.json)
+          if [ -z "${api_url}" ]; then
+            echo "::error::Output ApiUrl of stack miniature-ai-dev-api is missing or empty in the CDK outputs file."
+            exit 1
+          fi
+          if [ -z "${ws_url}" ]; then
+            echo "::error::Output WebSocketApiUrl of stack miniature-ai-dev-websocket-api is missing or empty in the CDK outputs file."
+            exit 1
+          fi
+          echo "api_url=${api_url}" >> "$GITHUB_OUTPUT"
+          echo "ws_url=${ws_url}" >> "$GITHUB_OUTPUT"
+
+      - name: Build the frontend (real values)
+        working-directory: ${{ env.FRONTEND_DIR }}
+        env:
+          VITE_API_BASE_URL: ${{ steps.outputs.outputs.api_url }}
+          VITE_WS_BASE_URL: ${{ steps.outputs.outputs.ws_url }}
+          VITE_COGNITO_USER_POOL_ID: ${{ vars.COGNITO_USER_POOL_ID }}
+          VITE_COGNITO_CLIENT_ID: ${{ vars.COGNITO_CLIENT_ID }}
+          VITE_COGNITO_HOSTED_UI_DOMAIN: ${{ vars.COGNITO_HOSTED_UI_DOMAIN }}
+          VITE_FRONTEND_REDIRECT_URLS: ${{ vars.FRONTEND_REDIRECT_URLS }}
+        run: npm run build
+
+      # Phase 2: the frontend stack uploads the real frontend/dist.
+      - name: Deploy the frontend stack
+        working-directory: infra
+        env:
+          AWS_REGION: ${{ vars.AWS_REGION }}
+          FRONTEND_ORIGIN: ${{ vars.FRONTEND_ORIGIN }}
+          COGNITO_USER_POOL_ID: ${{ vars.COGNITO_USER_POOL_ID }}
+          COGNITO_CLIENT_ID: ${{ vars.COGNITO_CLIENT_ID }}
+          OPENAI_SECRET_NAME: ${{ vars.OPENAI_SECRET_NAME }}
+        run: cdk deploy miniature-ai-dev-frontend --require-approval never

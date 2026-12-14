@@ -69,8 +69,8 @@ Note: the execution roles of the paint, bedrock and result Lambdas are defined b
 **Description:** The `infra/` CDK app (see `infra/README.md`) needs two IAM roles besides the bootstrap roles that `cdk bootstrap` creates (default qualifier, `cdk-*` names). Both are created by hand, not by CDK, and both are assumed by GitHub Actions through the OIDC provider that already exists in the account. The step-by-step instructions are in issue #109. They are separate from `<github-deploy-role>`, which is not changed.
 
 **RoleName:** `<github-cdk-deploy-role>`\
-**Purpose:** Will be assumed by a future CDK deploy workflow. Nothing uses it yet.\
-**Trust:** OIDC, limited to the `main` branch of this repository. The `production` environment is not part of the trust for now.\
+**Purpose:** Assumed by the `deploy` job of `deploy.yml` to run `cdk deploy` on merge to `main` or manual dispatch. Its ARN is stored in the repository secret `CDK_DEPLOY_ROLE_ARN`.\
+**Trust:** OIDC, limited to this repository: the `main` branch and the `production` environment. The deploy job runs in the `production` environment, so the token carries the environment subject, and the `main` ref alone is not enough. The job is guarded by `if: github.ref == 'refs/heads/main'`, and the `production` environment is restricted to the `main` deployment branch (a manual GitHub setting), so a run from another branch cannot reach this role.\
 **Permissions:** `sts:AssumeRole` on the `cdk-*` bootstrap roles only (`<cdk-bootstrap-roles-arn>`). The bootstrap roles hold the real deployment permissions.
 
 **RoleName:** `<github-cdk-diff-role>`\

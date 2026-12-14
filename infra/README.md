@@ -213,8 +213,25 @@ updated until the variables exist.
 
 ### Deploy procedure (developer, needs approval)
 
-Nothing here runs from a workflow. The commands touch the shared AWS account, so each AWS step
-needs the developer's explicit approval.
+Deploys run from `.github/workflows/deploy.yml` ("Deploy CDK"): on every push to `main` that
+touches `backend/`, `frontend/`, `infra/` or the workflow file (changes to `*.md` files alone do
+not), or by manual dispatch. The `test` jobs run first. The `deploy` job runs only on `main`
+(`if: github.ref == 'refs/heads/main'`): a manual run from another branch runs only the tests and
+skips `deploy`. The `production` environment must also be restricted to `main` (manual setting:
+GitHub Settings > Environments > `production` > Deployment branches). The `deploy` job runs in the
+`production` GitHub environment, so its required reviewers approve the run, and that approval is the only gate
+(`cdk deploy --require-approval never`). It assumes the CDK deploy role from the secret
+`CDK_DEPLOY_ROLE_ARN` through OIDC and deploys in two phases: the stacks
+`miniature-ai-dev-foundation`, `-api`, `-websocket-api` and `-pipeline` first, then, after the
+frontend is built with the `ApiUrl` and `WebSocketApiUrl` stack outputs and the Cognito variables,
+`miniature-ai-dev-frontend`. Runs are queued one at a time (concurrency group `deploy-cdk`). It
+reads the repository variables `AWS_REGION`, `FRONTEND_ORIGIN`, `COGNITO_USER_POOL_ID`,
+`COGNITO_CLIENT_ID`, `COGNITO_HOSTED_UI_DOMAIN`, `FRONTEND_REDIRECT_URLS` and `OPENAI_SECRET_NAME`,
+and the run fails at the start if one is empty. The old `deploy_*.yml` and `deploy-frontend.yml`
+also run on the same merge and update the hand-made resources until the cutover.
+
+The steps below are the manual fallback. The commands touch the shared AWS account, so each AWS
+step needs the developer's explicit approval.
 
 1. **Prerequisites.** The earlier CDK stacks (`PipelineStack` included) are deployed, and the CDK
    deploy role and the bootstrap roles it assumes allow what `BucketDeployment` and the
@@ -297,6 +314,7 @@ ARNs and names live only there and never in files. This page lists names and pur
 | Secret | Status | Purpose |
 |---|---|---|
 | `CDK_DIFF_ROLE_ARN` | used now | ARN of the read-only role the `diff` job assumes through OIDC. The first `diff` step also derives the account ID from it and masks both. While it is unset, and for fork pull requests, the `diff` job skips its work |
+| `CDK_DEPLOY_ROLE_ARN` | used by `deploy.yml` | ARN of the CDK deploy role the `deploy` job assumes through OIDC (the trust must include the `production` environment). The job derives the account ID from it and masks both. The run fails at "Verify required configuration" while it is unset |
 
 It is a secret, not a variable, because GitHub prints a step's `env` and `with` values in the step
 header before an `::add-mask::` command can take effect. A variable value would therefore show in
@@ -313,8 +331,9 @@ derived from the secret and passed on through `GITHUB_ENV`.
 | `COGNITO_USER_POOL_ID` | used now | Existing Cognito user pool the API authorizer trusts, in the `<region>_<id>` form. Read only by the `diff` job; tests and synth use a placeholder. Must be created before the `diff` job can pass |
 | `COGNITO_CLIENT_ID` | used now | Existing Cognito app client (the token audience), letters and digits only: a space, line break or hyphen fails the config check, and the error does not print the value. Read only by the `diff` job; tests and synth use a placeholder. Must be created before the `diff` job can pass |
 | `OPENAI_SECRET_NAME` | used now | Name of the Secrets Manager secret with the OpenAI key (a JSON secret with the key `OPENAI_API_KEY`). Read only by the `diff` job; tests and synth use a placeholder. Must be created before the `diff` job can pass |
-| `COGNITO_HOSTED_UI_DOMAIN` | used by `deploy-frontend.yml` | Cognito Hosted UI domain (host name, no scheme), built into the frontend as `VITE_COGNITO_HOSTED_UI_DOMAIN`. Not read by the CDK app. Set once by hand |
-| `FRONTEND_REDIRECT_URLS` | used by `deploy-frontend.yml` | Comma-separated sign-in and sign-out redirect URLs registered on the Cognito app client, built into the frontend as `VITE_FRONTEND_REDIRECT_URLS`. Not read by the CDK app. Set once by hand, after the first deploy it includes the distribution origin |
+| `COGNITO_HOSTED_UI_DOMAIN` | used by `deploy-frontend.yml` and `deploy.yml` | Cognito Hosted UI domain (host name, no scheme), built into the frontend as `VITE_COGNITO_HOSTED_UI_DOMAIN`. Not read by the CDK app. Set once by hand |
+| `FRONTEND_REDIRECT_URLS` | used by `deploy-frontend.yml` and `deploy.yml` | Comma-separated sign-in and sign-out redirect URLs registered on the Cognito app client, built into the frontend as `VITE_FRONTEND_REDIRECT_URLS`. Not read by the CDK app. Set once by hand; it must include the distribution origin before the first `deploy.yml` run, or sign-in on that site fails |
+| `VITE_API_BASE_URL`, `VITE_WS_BASE_URL` | used by `deploy-frontend.yml` only | Not used by `deploy.yml` or the CDK path: `deploy.yml` reads `ApiUrl` and `WebSocketApiUrl` from the stack outputs of the same run. They stay for the old workflow until the cutover |
 | `ALARM_EMAIL` | later stories | Address for alarm notifications. Not read by the app yet |
 
 `COGNITO_USER_POOL_ID` and `COGNITO_CLIENT_ID` are also built into the frontend
@@ -481,10 +500,10 @@ are created by hand, not by CDK, because CDK needs them before it can deploy any
    repository variables `AWS_ACCOUNT_ID` and `CDK_DIFF_ROLE_ARN`, which the workflow no longer uses.
 2. Bootstrap the target account and region with the defaults (default qualifier, bootstrap bucket,
    ECR repository and `cdk-*` roles), using the developer's own admin identity.
-3. Create the deploy role `<github-cdk-deploy-role>`. Its trust is limited to the `main` branch of
-   this repository (OIDC), and it may only assume the `cdk-*` bootstrap roles. The `production`
-   environment is left out of the trust for now: nothing deploys with this role until a later story
-   adds a deploy workflow.
+3. Create the deploy role `<github-cdk-deploy-role>`. Its trust is limited to this repository
+   (OIDC): the `main` branch and the `production` environment (the `deploy` job of `deploy.yml`
+   runs in that environment, so its token carries the environment subject), and it may only assume
+   the `cdk-*` bootstrap roles. Set its ARN as the repository secret `CDK_DEPLOY_ROLE_ARN`.
 4. Create the read-only role `<github-cdk-diff-role>`. Its trust is limited to pull requests of this
    repository (OIDC), and it may only assume the bootstrap lookup role. A pull request run cannot
    satisfy the `main`-only trust of the deploy role, so the diff needs a separate role.
