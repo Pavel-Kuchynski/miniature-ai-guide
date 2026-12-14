@@ -8,6 +8,14 @@ FAKE_REGION = "eu-west-1"
 DEV_CONTEXT = {"stage": "dev", "aws:cdk:bundling-stacks": []}
 
 
+@pytest.fixture
+def dist_path(tmp_path):
+    path = tmp_path / "dist"
+    path.mkdir()
+    (path / "index.html").write_text("<html></html>", encoding="utf-8")
+    return path
+
+
 @pytest.fixture(autouse=True)
 def fake_environment(monkeypatch):
     monkeypatch.setenv("AWS_ACCOUNT_ID", FAKE_ACCOUNT)
@@ -18,14 +26,15 @@ def fake_environment(monkeypatch):
     monkeypatch.setenv("OPENAI_SECRET_NAME", "placeholder-secret-name")
 
 
-def test_build_app_creates_foundation_and_api_stacks_when_stage_is_dev():
-    app = build_app(DEV_CONTEXT)
+def test_build_app_creates_all_stacks_when_stage_is_dev(dist_path):
+    app = build_app(DEV_CONTEXT, dist_path)
 
     stacks = app.synth().stacks
 
     assert [stack.stack_name for stack in stacks] == [
         "miniature-ai-dev-foundation",
         "miniature-ai-dev-api",
+        "miniature-ai-dev-frontend",
         "miniature-ai-dev-websocket-api",
         "miniature-ai-dev-pipeline",
     ]
@@ -34,8 +43,8 @@ def test_build_app_creates_foundation_and_api_stacks_when_stage_is_dev():
         assert stack.environment.region == FAKE_REGION
 
 
-def test_build_app_makes_the_api_stack_depend_on_the_foundation_stack():
-    app = build_app(DEV_CONTEXT)
+def test_build_app_makes_the_api_stack_depend_on_the_foundation_stack(dist_path):
+    app = build_app(DEV_CONTEXT, dist_path)
 
     api_stack = app.synth().get_stack_by_name("miniature-ai-dev-api")
 
@@ -43,8 +52,8 @@ def test_build_app_makes_the_api_stack_depend_on_the_foundation_stack():
     assert "miniature-ai-dev-foundation" in dependency_ids
 
 
-def test_build_app_makes_the_websocket_api_stack_depend_on_the_foundation_stack():
-    app = build_app(DEV_CONTEXT)
+def test_build_app_makes_the_websocket_api_stack_depend_on_the_foundation_stack(dist_path):
+    app = build_app(DEV_CONTEXT, dist_path)
 
     websocket_api_stack = app.synth().get_stack_by_name(
         "miniature-ai-dev-websocket-api"
@@ -54,8 +63,8 @@ def test_build_app_makes_the_websocket_api_stack_depend_on_the_foundation_stack(
     assert "miniature-ai-dev-foundation" in dependency_ids
 
 
-def test_build_app_makes_the_pipeline_stack_depend_on_the_foundation_and_websocket_stacks():
-    app = build_app(DEV_CONTEXT)
+def test_build_app_makes_the_pipeline_stack_depend_on_the_foundation_and_websocket_stacks(dist_path):
+    app = build_app(DEV_CONTEXT, dist_path)
 
     pipeline_stack = app.synth().get_stack_by_name(
         "miniature-ai-dev-pipeline"
@@ -66,8 +75,8 @@ def test_build_app_makes_the_pipeline_stack_depend_on_the_foundation_and_websock
     assert "miniature-ai-dev-websocket-api" in dependency_ids
 
 
-def test_build_app_passes_the_cognito_ids_to_the_authorizer():
-    app = build_app(DEV_CONTEXT)
+def test_build_app_passes_the_cognito_ids_to_the_authorizer(dist_path):
+    app = build_app(DEV_CONTEXT, dist_path)
 
     resources = (
         app.synth()
@@ -92,8 +101,8 @@ def test_build_app_passes_the_cognito_ids_to_the_authorizer():
     ]
 
 
-def test_build_app_names_resources_from_stage_and_uses_frontend_origin():
-    app = build_app(DEV_CONTEXT)
+def test_build_app_names_resources_from_stage_and_uses_frontend_origin(dist_path):
+    app = build_app(DEV_CONTEXT, dist_path)
 
     resources = (
         app.synth()
@@ -115,11 +124,98 @@ def test_build_app_names_resources_from_stage_and_uses_frontend_origin():
         for rule in r["Properties"]["CorsConfiguration"]["CorsRules"]
     ]
     assert table_names == ["miniature-ai-dev-jobs"]
-    assert uploads_origins == [
-        ["https://example.cloudfront.net", "http://localhost:5173"]
+    assert len(uploads_origins) == 1
+    assert len(uploads_origins[0]) == 3
+    assert uploads_origins[0][:2] == [
+        "https://example.cloudfront.net",
+        "http://localhost:5173",
     ]
+    # The third origin is the CloudFront distribution of the foundation
+    # stack: "https://" plus its domain name.
+    prefix, domain = uploads_origins[0][2]["Fn::Join"][1]
+    assert prefix == "https://"
+    assert domain["Fn::GetAtt"][1] == "DomainName"
 
 
-def test_build_app_raises_when_stage_is_not_set():
+def test_build_app_makes_the_frontend_stack_depend_on_the_foundation_stack(
+    dist_path,
+):
+    app = build_app(DEV_CONTEXT, dist_path)
+
+    frontend_stack = app.synth().get_stack_by_name(
+        "miniature-ai-dev-frontend"
+    )
+
+    dependency_ids = [d.id for d in frontend_stack.dependencies]
+    assert "miniature-ai-dev-foundation" in dependency_ids
+
+
+def test_build_app_keeps_the_foundation_stack_free_of_dependencies(
+    dist_path,
+):
+    app = build_app(DEV_CONTEXT, dist_path)
+
+    foundation_stack = app.synth().get_stack_by_name(
+        "miniature-ai-dev-foundation"
+    )
+
+    # The only dependency is the asset artifact of the stack itself.
+    dependency_ids = [d.id for d in foundation_stack.dependencies]
+    assert dependency_ids == ["miniature-ai-dev-foundation.assets"]
+
+
+def test_build_app_allows_the_distribution_origin_in_the_api_cors(dist_path):
+    app = build_app(DEV_CONTEXT, dist_path)
+    synthesised = app.synth()
+
+    api_resources = (
+        synthesised.get_stack_by_name("miniature-ai-dev-api")
+        .template["Resources"]
+        .values()
+    )
+    foundation_resources = (
+        synthesised.get_stack_by_name("miniature-ai-dev-foundation")
+        .template["Resources"]
+        .values()
+    )
+
+    api_origins = [
+        r["Properties"]["CorsConfiguration"]["AllowOrigins"]
+        for r in api_resources
+        if r["Type"] == "AWS::ApiGatewayV2::Api"
+    ]
+    uploads_origins = [
+        rule["AllowedOrigins"]
+        for r in foundation_resources
+        if r["Type"] == "AWS::S3::Bucket"
+        and r["Properties"]["BucketName"] == "miniature-ai-dev-uploads"
+        for rule in r["Properties"]["CorsConfiguration"]["CorsRules"]
+    ]
+    assert len(api_origins) == 1
+    assert api_origins[0][:2] == [
+        "https://example.cloudfront.net",
+        "http://localhost:5173",
+    ]
+    # The full origin is "https://" plus the domain of the foundation
+    # distribution, imported across stacks; the bucket CORS builds the
+    # same string from the domain attribute of the distribution.
+    prefix, domain = api_origins[0][2]["Fn::Join"][1]
+    assert prefix == "https://"
+    export_name = domain["Fn::ImportValue"]
+    assert export_name.startswith("miniature-ai-dev-foundation:")
+    assert "FrontendDistribution" in export_name
+    assert "DomainName" in export_name
+    assert uploads_origins[0][2]["Fn::Join"][1][0] == "https://"
+    assert uploads_origins[0][2]["Fn::Join"][1][1]["Fn::GetAtt"][1] == (
+        "DomainName"
+    )
+
+
+def test_build_app_fails_the_synth_when_the_dist_folder_is_missing(tmp_path):
+    with pytest.raises(RuntimeError, match="Cannot find asset"):
+        build_app(DEV_CONTEXT, tmp_path / "no-such-dist").synth()
+
+
+def test_build_app_raises_when_stage_is_not_set(dist_path):
     with pytest.raises(ValueError, match="dev"):
-        build_app({})
+        build_app({}, dist_path)

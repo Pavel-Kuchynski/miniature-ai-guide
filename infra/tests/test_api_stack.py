@@ -18,6 +18,7 @@ FAKE_REGION = "eu-west-1"
 NAME_PREFIX = "miniature-ai-dev"
 STAGE_NAME = "dev"
 FRONTEND_ORIGIN = "https://example.cloudfront.net"
+DISTRIBUTION_ORIGIN = "https://d1234example.cloudfront.net"
 LOCAL_ORIGIN = "http://localhost:5173"
 USER_POOL_ID = "eu-west-1_Placeholder"
 CLIENT_ID = "placeholderclientid"
@@ -68,6 +69,7 @@ def deployed() -> Deployed:
         name_prefix=NAME_PREFIX,
         stage_name=STAGE_NAME,
         frontend_origin=FRONTEND_ORIGIN,
+        distribution_origin=DISTRIBUTION_ORIGIN,
         cognito_user_pool_id=USER_POOL_ID,
         cognito_client_id=CLIENT_ID,
         jobs_table=foundation.jobs_table,
@@ -209,6 +211,7 @@ def test_authorizer_issuer_uses_the_region_of_the_pool_id():
         name_prefix=NAME_PREFIX,
         stage_name=STAGE_NAME,
         frontend_origin=FRONTEND_ORIGIN,
+        distribution_origin=DISTRIBUTION_ORIGIN,
         cognito_user_pool_id="eu-central-1_Elsewhere",
         cognito_client_id=CLIENT_ID,
         jobs_table=foundation.jobs_table,
@@ -251,12 +254,16 @@ def test_route_invokes_the_function_of_its_module(
     }
 
 
-def test_cors_allows_the_two_origins_and_the_api_headers(api_template):
+def test_cors_allows_the_three_origins_and_the_api_headers(api_template):
     _, api = _only(api_template, "AWS::ApiGatewayV2::Api")
 
     cors = api["Properties"]["CorsConfiguration"]
 
-    assert cors["AllowOrigins"] == [FRONTEND_ORIGIN, LOCAL_ORIGIN]
+    assert cors["AllowOrigins"] == [
+        FRONTEND_ORIGIN,
+        LOCAL_ORIGIN,
+        DISTRIBUTION_ORIGIN,
+    ]
     assert sorted(cors["AllowMethods"]) == ["OPTIONS", "POST", "PUT"]
     assert sorted(cors["AllowHeaders"]) == ["Authorization", "Content-Type"]
     assert cors["MaxAge"] == 3000

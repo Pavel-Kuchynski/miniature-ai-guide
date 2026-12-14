@@ -3,14 +3,20 @@ name: Infra CI
 # PR gate for the CDK app in infra/: runs its unit tests, synthesises the
 # CloudFormation template and, when AWS access is configured, prints
 # `cdk diff` in the job log. Runs on pull requests targeting main that touch
-# infra/ or this file, or on demand via workflow_dispatch. Jobs run in order:
-# test-and-synth -> diff.
+# infra/, the frontend (frontend/) or this file, or on demand via
+# workflow_dispatch. Jobs run in order: test-and-synth -> diff.
+#
+# Both jobs build the frontend (`npm ci`, `npm run build` in frontend/) first:
+# the FrontendStack deploys frontend/dist, and synth fails with
+# CannotFindAsset when that folder is missing. The build uses placeholder
+# VITE_* values only; the output is never deployed from CI.
 #
 #   test-and-synth  No AWS access and no OIDC token. Installs the Python and
-#                   CLI dependencies, runs `pytest infra/tests` and then
-#                   `cdk synth` with a placeholder account (synth needs no
-#                   real account).
-#   diff            Runs `cdk diff` against the real account with a
+#                   CLI dependencies, builds the frontend, runs
+#                   `pytest infra/tests` and then `cdk synth` with a
+#                   placeholder account (synth needs no real account).
+#   diff            Builds the frontend, then runs `cdk diff` against the
+#                   real account with a
 #                   read-only role assumed via OIDC. It is green in the
 #                   three skip cases: the event is not a pull request, the
 #                   pull request is from a fork (no OIDC token, no
@@ -69,6 +75,8 @@ on:
       - reopened
     paths:
       - "infra/**"
+      # frontend/dist is deployed by the FrontendStack, so the synth builds it.
+      - "frontend/**"
       # The Lambda assets of the API stack are built from these modules.
       - "backend/lambda_upload/**"
       - "backend/upload-confirmation/**"
@@ -89,6 +97,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
+  FRONTEND_DIR: frontend
   # Keep in step with the aws-cdk-lib pin in infra/requirements.txt: the CLI
   # must be at least as new as the lib's cloud-assembly version.
   CDK_CLI_VERSION: "2.1149.0"
@@ -118,6 +127,20 @@ jobs:
 
       - name: Install CDK CLI
         run: npm install -g "aws-cdk@${CDK_CLI_VERSION}"
+
+      - name: Build the frontend (placeholder VITE_* values)
+        working-directory: ${{ env.FRONTEND_DIR }}
+        env:
+          # Placeholder values: the dist folder is only synthesised, never deployed.
+          VITE_API_BASE_URL: https://api.example.com
+          VITE_WS_BASE_URL: wss://ws.example.com
+          VITE_COGNITO_USER_POOL_ID: eu-west-1_Placeholder
+          VITE_COGNITO_CLIENT_ID: placeholderclientid
+          VITE_COGNITO_HOSTED_UI_DOMAIN: placeholder.auth.eu-west-1.amazoncognito.com
+          VITE_FRONTEND_REDIRECT_URLS: https://example.cloudfront.net/
+        run: |
+          npm ci
+          npm run build
 
       - name: Run infra unit tests
         env:
@@ -245,6 +268,21 @@ jobs:
       - name: Install CDK CLI
         if: steps.gate.outputs.enabled == 'true'
         run: npm install -g "aws-cdk@${CDK_CLI_VERSION}"
+
+      - name: Build the frontend (placeholder VITE_* values)
+        if: steps.gate.outputs.enabled == 'true'
+        working-directory: ${{ env.FRONTEND_DIR }}
+        env:
+          # Placeholder values: the dist folder is only synthesised, never deployed.
+          VITE_API_BASE_URL: https://api.example.com
+          VITE_WS_BASE_URL: wss://ws.example.com
+          VITE_COGNITO_USER_POOL_ID: eu-west-1_Placeholder
+          VITE_COGNITO_CLIENT_ID: placeholderclientid
+          VITE_COGNITO_HOSTED_UI_DOMAIN: placeholder.auth.eu-west-1.amazoncognito.com
+          VITE_FRONTEND_REDIRECT_URLS: https://example.cloudfront.net/
+        run: |
+          npm ci
+          npm run build
 
       - name: Configure AWS credentials (OIDC)
         if: steps.gate.outputs.enabled == 'true'

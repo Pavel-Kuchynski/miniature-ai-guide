@@ -26,21 +26,42 @@ import {
 } from "aws-amplify/auth";
 import { Hub } from "aws-amplify/utils";
 
-// Cognito User Pool / Hosted UI configuration. These values identify an
-// already-provisioned Cognito User Pool and App Client (see "Authentication"
-// in frontend/README.md) — nothing here creates or modifies
-// AWS resources.
-const COGNITO_USER_POOL_ID = "eu-central-1_8lJdTr0tx";
-const COGNITO_USER_POOL_CLIENT_ID = "6rjlbll5nu6enatl6t380bm25s";
-const COGNITO_HOSTED_UI_DOMAIN =
-  "eu-central-18ljdtr0tx.auth.eu-central-1.amazoncognito.com";
+// Cognito User Pool / Hosted UI configuration comes from build-time `VITE_*`
+// values (see "Authentication" in frontend/README.md); nothing here creates or
+// modifies AWS resources. Values are read at call time, not at module load.
 
-// Must exactly match the Hosted UI app client's configured callback/sign-out
-// URLs (local dev server + deployed CloudFront distribution).
-const REDIRECT_URLS = [
-  "http://localhost:5173",
-  "https://dv0hbhbju2e6x.cloudfront.net",
-];
+/**
+ * Read one required `VITE_*` value.
+ *
+ * @param {string} key
+ * @returns {string}
+ */
+function requireEnv(key) {
+  const value = import.meta.env[key]?.trim();
+  if (!value) {
+    throw new Error(`Missing required frontend configuration: ${key}`);
+  }
+  return value;
+}
+
+/**
+ * Read `VITE_FRONTEND_REDIRECT_URLS`: a comma-separated list that must exactly
+ * match the app client's configured callback/sign-out URLs. Entries are
+ * trimmed and empty entries dropped.
+ *
+ * @returns {string[]}
+ */
+function readRedirectUrls() {
+  const key = "VITE_FRONTEND_REDIRECT_URLS";
+  const urls = (import.meta.env[key] ?? "")
+    .split(",")
+    .map((url) => url.trim())
+    .filter((url) => url !== "");
+  if (urls.length === 0) {
+    throw new Error(`Missing required frontend configuration: ${key}`);
+  }
+  return urls;
+}
 
 let configured = false;
 
@@ -48,23 +69,30 @@ let configured = false;
  * Configure Amplify Auth for Cognito Hosted UI login (Authorization Code +
  * PKCE, scopes `openid`/`email`). Safe to call multiple times; only
  * configures once.
+ *
+ * @throws {Error} If a required `VITE_*` value is missing or empty.
  */
 export function configureAuth() {
   if (configured) {
     return;
   }
 
+  const userPoolId = requireEnv("VITE_COGNITO_USER_POOL_ID");
+  const userPoolClientId = requireEnv("VITE_COGNITO_CLIENT_ID");
+  const domain = requireEnv("VITE_COGNITO_HOSTED_UI_DOMAIN");
+  const redirectUrls = readRedirectUrls();
+
   Amplify.configure({
     Auth: {
       Cognito: {
-        userPoolId: COGNITO_USER_POOL_ID,
-        userPoolClientId: COGNITO_USER_POOL_CLIENT_ID,
+        userPoolId,
+        userPoolClientId,
         loginWith: {
           oauth: {
-            domain: COGNITO_HOSTED_UI_DOMAIN,
+            domain,
             scopes: ["openid", "email"],
-            redirectSignIn: REDIRECT_URLS,
-            redirectSignOut: REDIRECT_URLS,
+            redirectSignIn: redirectUrls,
+            redirectSignOut: redirectUrls,
             responseType: "code",
           },
         },
@@ -77,8 +105,8 @@ export function configureAuth() {
 
 /**
  * Redirect the browser to the Cognito Hosted UI to sign in. On success,
- * Cognito redirects back to one of REDIRECT_URLS and Amplify exchanges the
- * authorization code for tokens automatically.
+ * Cognito redirects back to one of the configured redirect URLs and Amplify
+ * exchanges the authorization code for tokens automatically.
  */
 export function login() {
   return signInWithRedirect();

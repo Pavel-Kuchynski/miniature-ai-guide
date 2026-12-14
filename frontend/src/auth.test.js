@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 const configureMock = vi.fn();
 const signInWithRedirectMock = vi.fn();
@@ -23,7 +23,6 @@ vi.mock("aws-amplify/utils", () => ({
 }));
 
 const {
-  configureAuth,
   login,
   logout,
   checkCurrentUser,
@@ -37,28 +36,46 @@ beforeEach(() => {
 });
 
 describe("configureAuth", () => {
-  it("configures Amplify with the Cognito Hosted UI (Authorization Code + PKCE) settings", () => {
-    configureAuth();
+  const ENV = {
+    VITE_COGNITO_USER_POOL_ID: "test-pool-id",
+    VITE_COGNITO_CLIENT_ID: "test-client-id",
+    VITE_COGNITO_HOSTED_UI_DOMAIN: "test-domain.example.com",
+    VITE_FRONTEND_REDIRECT_URLS:
+      "https://a.example, https://b.example ,,https://c.example",
+  };
+
+  // The module keeps a "configured" flag, so each test loads a fresh copy.
+  async function freshConfigureAuth() {
+    vi.resetModules();
+    return (await import("./auth.js")).configureAuth;
+  }
+
+  function stubAllEnv(overrides = {}) {
+    for (const [key, value] of Object.entries({ ...ENV, ...overrides })) {
+      vi.stubEnv(key, value);
+    }
+  }
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it("configures Amplify with the injected Cognito Hosted UI (Authorization Code + PKCE) settings", async () => {
+    stubAllEnv();
+    const configure = await freshConfigureAuth();
+
+    configure();
 
     expect(configureMock).toHaveBeenCalledWith(
       expect.objectContaining({
         Auth: expect.objectContaining({
           Cognito: expect.objectContaining({
-            userPoolId: "eu-central-1_8lJdTr0tx",
-            userPoolClientId: "6rjlbll5nu6enatl6t380bm25s",
+            userPoolId: "test-pool-id",
+            userPoolClientId: "test-client-id",
             loginWith: expect.objectContaining({
               oauth: expect.objectContaining({
-                domain:
-                  "eu-central-18ljdtr0tx.auth.eu-central-1.amazoncognito.com",
+                domain: "test-domain.example.com",
                 scopes: ["openid", "email"],
-                redirectSignIn: [
-                  "http://localhost:5173",
-                  "https://dv0hbhbju2e6x.cloudfront.net",
-                ],
-                redirectSignOut: [
-                  "http://localhost:5173",
-                  "https://dv0hbhbju2e6x.cloudfront.net",
-                ],
                 responseType: "code",
               }),
             }),
@@ -66,6 +83,45 @@ describe("configureAuth", () => {
         }),
       }),
     );
+  });
+
+  it("splits and trims the redirect list for both sign-in and sign-out", async () => {
+    stubAllEnv();
+    const configure = await freshConfigureAuth();
+
+    configure();
+
+    const oauth = configureMock.mock.calls[0][0].Auth.Cognito.loginWith.oauth;
+    const expected = [
+      "https://a.example",
+      "https://b.example",
+      "https://c.example",
+    ];
+    expect(oauth.redirectSignIn).toEqual(expected);
+    expect(oauth.redirectSignOut).toEqual(expected);
+  });
+
+  it.each(Object.keys(ENV))(
+    "throws an Error naming %s when it is empty and does not configure Amplify",
+    async (key) => {
+      stubAllEnv({ [key]: "" });
+      const configure = await freshConfigureAuth();
+
+      expect(() => configure()).toThrow(Error);
+      expect(() => configure()).toThrow(key);
+      expect(configureMock).not.toHaveBeenCalled();
+    },
+  );
+
+  it("treats a redirect list of only separators as empty", async () => {
+    stubAllEnv({ VITE_FRONTEND_REDIRECT_URLS: " , ," });
+    const configure = await freshConfigureAuth();
+
+    expect(() => configure()).toThrow("VITE_FRONTEND_REDIRECT_URLS");
+  });
+
+  it("sees the unstubbed environment after a stubbed test", () => {
+    expect(import.meta.env.VITE_COGNITO_USER_POOL_ID).not.toBe("test-pool-id");
   });
 });
 

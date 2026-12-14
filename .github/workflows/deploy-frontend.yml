@@ -6,6 +6,12 @@ name: Deploy Frontend
 # cached HTML/JS/CSS is refreshed immediately. Jobs run in order:
 # test (npm test) -> build (npm run build) -> deploy (S3 sync, CloudFront).
 #
+# Two deploy paths exist until the cutover: this workflow syncs the build to
+# the hand-made bucket (FRONTEND_S3_BUCKET), while the CDK FrontendStack
+# deploys frontend/dist to the CDK-owned bucket and its CloudFront
+# distribution (manual `cdk deploy` after a local build with the real VITE_*
+# values, see infra/README.md). Both need the same VITE_* build values.
+#
 # --- Required AWS setup (one-time, done manually or via IaC) ---------------
 #   1. An S3 bucket for static hosting, e.g. created with:
 #        aws s3 mb s3://<bucket-name> --region <region>
@@ -65,6 +71,26 @@ name: Deploy Frontend
 #                                 "wss://<api-id>.execute-api.<region>.amazonaws.com/<stage>"
 #                                 baked into the static build at compile time
 #                                 by Vite (must be set before "npm run build").
+#     - COGNITO_USER_POOL_ID      Cognito user pool ID, in the <region>_<id>
+#                                 form (same variable as in infra_ci.yml);
+#                                 built in as VITE_COGNITO_USER_POOL_ID.
+#     - COGNITO_CLIENT_ID         app client ID of that pool (same variable as
+#                                 in infra_ci.yml); built in as
+#                                 VITE_COGNITO_CLIENT_ID.
+#     - COGNITO_HOSTED_UI_DOMAIN  Cognito Hosted UI domain (host name only,
+#                                 no scheme); built in as
+#                                 VITE_COGNITO_HOSTED_UI_DOMAIN.
+#     - FRONTEND_REDIRECT_URLS    comma-separated list of the sign-in/sign-out
+#                                 redirect URLs registered on the app client;
+#                                 built in as VITE_FRONTEND_REDIRECT_URLS.
+#                                 These two must exist BEFORE merging to main,
+#                                 else "Verify required configuration" fails
+#                                 (see infra/README.md).
+#                                 The four Cognito values are read by
+#                                 frontend/src/auth.js (configureAuth) from
+#                                 the VITE_* names above, are baked into the
+#                                 build and must be set before "npm run
+#                                 build".
 #   Optional:
 #     - CLOUDFRONT_DISTRIBUTION_ID  if set (non-empty), a cache invalidation
 #                                   is issued after the sync; if unset, the
@@ -147,6 +173,10 @@ jobs:
         env:
           VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL }}
           VITE_WS_BASE_URL: ${{ vars.VITE_WS_BASE_URL }}
+          VITE_COGNITO_USER_POOL_ID: ${{ vars.COGNITO_USER_POOL_ID }}
+          VITE_COGNITO_CLIENT_ID: ${{ vars.COGNITO_CLIENT_ID }}
+          VITE_COGNITO_HOSTED_UI_DOMAIN: ${{ vars.COGNITO_HOSTED_UI_DOMAIN }}
+          VITE_FRONTEND_REDIRECT_URLS: ${{ vars.FRONTEND_REDIRECT_URLS }}
         run: npm run build
 
       - name: Upload build artifact
@@ -194,6 +224,22 @@ jobs:
           fi
           if [ -z "${{ vars.VITE_WS_BASE_URL }}" ]; then
             echo "::error::Repo/Environment variable VITE_WS_BASE_URL is not set."
+            exit 1
+          fi
+          if [ -z "${{ vars.COGNITO_USER_POOL_ID }}" ]; then
+            echo "::error::Repo/Environment variable COGNITO_USER_POOL_ID is not set."
+            exit 1
+          fi
+          if [ -z "${{ vars.COGNITO_CLIENT_ID }}" ]; then
+            echo "::error::Repo/Environment variable COGNITO_CLIENT_ID is not set."
+            exit 1
+          fi
+          if [ -z "${{ vars.COGNITO_HOSTED_UI_DOMAIN }}" ]; then
+            echo "::error::Repo/Environment variable COGNITO_HOSTED_UI_DOMAIN is not set."
+            exit 1
+          fi
+          if [ -z "${{ vars.FRONTEND_REDIRECT_URLS }}" ]; then
+            echo "::error::Repo/Environment variable FRONTEND_REDIRECT_URLS is not set."
             exit 1
           fi
 
