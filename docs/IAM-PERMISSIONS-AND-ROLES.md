@@ -70,7 +70,7 @@ Note: the execution roles of the paint, bedrock and result Lambdas are defined b
 
 **RoleName:** `<github-cdk-deploy-role>`\
 **Purpose:** Assumed by the `deploy` job of `deploy.yml` to run `cdk deploy` on merge to `main` or manual dispatch. Its ARN is stored in the repository secret `CDK_DEPLOY_ROLE_ARN`.\
-**Trust:** OIDC, limited to this repository: the `main` branch and the `production` environment. The deploy job runs in the `production` environment, so the token carries the environment subject, and the `main` ref alone is not enough. The job is guarded by `if: github.ref == 'refs/heads/main'`, and the `production` environment is restricted to the `main` deployment branch (a manual GitHub setting), so a run from another branch cannot reach this role.\
+**Trust:** OIDC, limited to this repository and to the `dev` environment: the required subject is `repo:<owner>/<repo>:environment:dev`. The deploy job runs in the `dev` environment, so its token carries only that environment subject (not the `main` ref subject), and the trust must allow exactly that subject. The job is guarded by `if: github.ref == 'refs/heads/main'`, and the `dev` environment is restricted to the `main` deployment branch (a manual GitHub setting), so a run from another branch cannot reach this role.\
 **Permissions:** `sts:AssumeRole` on the `cdk-*` bootstrap roles only (`<cdk-bootstrap-roles-arn>`). The bootstrap roles hold the real deployment permissions.
 
 **RoleName:** `<github-cdk-diff-role>`\

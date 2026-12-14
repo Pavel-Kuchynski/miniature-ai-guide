@@ -217,9 +217,9 @@ Deploys run from `.github/workflows/deploy.yml` ("Deploy CDK"): on every push to
 touches `backend/`, `frontend/`, `infra/` or the workflow file (changes to `*.md` files alone do
 not), or by manual dispatch. The `test` jobs run first. The `deploy` job runs only on `main`
 (`if: github.ref == 'refs/heads/main'`): a manual run from another branch runs only the tests and
-skips `deploy`. The `production` environment must also be restricted to `main` (manual setting:
-GitHub Settings > Environments > `production` > Deployment branches). The `deploy` job runs in the
-`production` GitHub environment, so its required reviewers approve the run, and that approval is the only gate
+skips `deploy`. The `dev` environment must also be restricted to `main` (manual setting:
+GitHub Settings > Environments > `dev` > Deployment branches). The `deploy` job runs in the
+`dev` GitHub environment, so its required reviewers approve the run, and that approval is the only gate
 (`cdk deploy --require-approval never`). It assumes the CDK deploy role from the secret
 `CDK_DEPLOY_ROLE_ARN` through OIDC and deploys in two phases: the stacks
 `miniature-ai-dev-foundation`, `-api`, `-websocket-api` and `-pipeline` first, then, after the
@@ -314,7 +314,7 @@ ARNs and names live only there and never in files. This page lists names and pur
 | Secret | Status | Purpose |
 |---|---|---|
 | `CDK_DIFF_ROLE_ARN` | used now | ARN of the read-only role the `diff` job assumes through OIDC. The first `diff` step also derives the account ID from it and masks both. While it is unset, and for fork pull requests, the `diff` job skips its work |
-| `CDK_DEPLOY_ROLE_ARN` | used by `deploy.yml` | ARN of the CDK deploy role the `deploy` job assumes through OIDC (the trust must include the `production` environment). The job derives the account ID from it and masks both. The run fails at "Verify required configuration" while it is unset |
+| `CDK_DEPLOY_ROLE_ARN` | used by `deploy.yml` | ARN of the CDK deploy role the `deploy` job assumes through OIDC (the trust must include the `dev` environment). The job derives the account ID from it and masks both. The run fails at "Verify required configuration" while it is unset |
 
 It is a secret, not a variable, because GitHub prints a step's `env` and `with` values in the step
 header before an `::add-mask::` command can take effect. A variable value would therefore show in
@@ -501,12 +501,12 @@ are created by hand, not by CDK, because CDK needs them before it can deploy any
 2. Bootstrap the target account and region with the defaults (default qualifier, bootstrap bucket,
    ECR repository and `cdk-*` roles), using the developer's own admin identity.
 3. Create the deploy role `<github-cdk-deploy-role>`. Its trust is limited to this repository
-   (OIDC): the `main` branch and the `production` environment (the `deploy` job of `deploy.yml`
-   runs in that environment, so its token carries the environment subject), and it may only assume
+   (OIDC): the required subject is `environment:dev` of this repository (the `deploy` job of
+   `deploy.yml` runs in that environment, so its token carries only that environment subject), and it may only assume
    the `cdk-*` bootstrap roles. Set its ARN as the repository secret `CDK_DEPLOY_ROLE_ARN`.
 4. Create the read-only role `<github-cdk-diff-role>`. Its trust is limited to pull requests of this
    repository (OIDC), and it may only assume the bootstrap lookup role. A pull request run cannot
-   satisfy the `main`-only trust of the deploy role, so the diff needs a separate role.
+   satisfy the `environment:dev` trust of the deploy role, so the diff needs a separate role.
 
 The existing deploy role is not reused and not changed. See `docs/IAM-PERMISSIONS-AND-ROLES.md` for
 the role summary.

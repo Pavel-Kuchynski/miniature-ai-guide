@@ -420,7 +420,7 @@ Two deploy paths exist until the cutover:
 - The workflow above syncs the build to the hand-made bucket (`FRONTEND_S3_BUCKET`).
 - The CDK `FrontendStack` (`infra/`) uploads `frontend/dist` to the CDK frontend bucket and
   invalidates the CloudFront distribution that serves it. `.github/workflows/deploy.yml` ("Deploy
-  CDK") does this on merge to `main` or manual dispatch, after `production` approval (the deploy
+  CDK") does this on merge to `main` or manual dispatch, after `dev` approval (the deploy
   job runs only on `main`): it deploys the backend stacks, builds the frontend with the `ApiUrl`
   and `WebSocketApiUrl` stack outputs and the Cognito variables, then deploys
   `miniature-ai-dev-frontend`.

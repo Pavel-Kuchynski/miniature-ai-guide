@@ -10,11 +10,10 @@ name: Deploy CDK
 #           plus `pytest infra/tests`. Copied, not reused, because no workflow
 #           defines workflow_call. Add a new backend module here too if the
 #           discovery step does not pick it up.
-#   deploy  Runs in the `production` GitHub environment: the required
-#           reviewers of that environment approve the run, and that approval
-#           is the only gate, so `cdk deploy` runs with
-#           `--require-approval never`. The job assumes the CDK deploy role
-#           via OIDC (no static keys).
+#   deploy  Runs in the `dev` GitHub environment: the required reviewers of
+#           that environment approve the run, and that approval is the only
+#           gate, so `cdk deploy` runs with `--require-approval never`. The
+#           job assumes the CDK deploy role via OIDC (no static keys).
 #
 # --- Order of the deploy job (two phases) -----------------------------------
 #   `cdk` synthesises the whole app and the FrontendStack needs frontend/dist,
@@ -41,12 +40,12 @@ name: Deploy CDK
 #   the CDK stacks. Both paths stay until the cutover (CDK S9).
 #
 # --- Required GitHub configuration ------------------------------------------
-#   - environment `production`   with required reviewers (Settings >
+#   - environment `dev`   with required reviewers (Settings >
 #                           Environments). Create it BEFORE the first run:
 #                           a missing environment is created without
 #                           reviewers, i.e. without an approval gate.
 #   - secret CDK_DEPLOY_ROLE_ARN   IAM role to assume via OIDC. Its trust
-#                           must allow the `environment:production` subject
+#                           must allow the `environment:dev` subject
 #                           of this repository. The account ID is derived
 #                           from the ARN and masked, like in infra_ci.yml.
 #   - variable AWS_REGION   target region
@@ -62,11 +61,11 @@ name: Deploy CDK
 #   The one-time account setup (bootstrap and the role) is a manual step.
 #
 # --- Manual trigger ----------------------------------------------------------
-#   Actions tab > "Deploy CDK" > "Run workflow" > start from main; other
-#   branches run tests only > Run. The `deploy` job has
+#   Actions tab > "Deploy CDK" > "Run workflow" > choose the branch (main to
+#   deploy; other branches run tests only) > Run. The `deploy` job has
 #   `if: github.ref == 'refs/heads/main'`, so a run from another branch runs
-#   the test jobs (dry run) and skips `deploy`. The `production` environment
-#   is also restricted to main in GitHub settings (Settings > Environments >
+#   the test jobs (dry run) and skips `deploy`. The `dev` environment is also
+#   restricted to main in GitHub settings (Settings > Environments >
 #   Deployment branches; manual step, defence in depth).
 #   (Equivalent CLI: `gh workflow run deploy.yml`)
 #
@@ -214,7 +213,7 @@ jobs:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     # Required reviewers of this environment approve the run (see the header).
-    environment: production
+    environment: dev
     permissions:
       id-token: write # required to request the OIDC token for AWS auth (deploy job only)
       contents: read
