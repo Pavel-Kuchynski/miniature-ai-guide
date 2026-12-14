@@ -9,6 +9,7 @@ from aws_cdk import aws_apigatewayv2_integrations as integrations
 from aws_cdk import aws_dynamodb as dynamodb
 from aws_cdk import aws_iam as iam
 
+from access_logs import enable_access_logs
 from constructs import Construct
 from constructs.python_lambda import PythonLambda
 
@@ -163,5 +164,6 @@ class WebSocketApiStack(cdk.Stack):
             stage_name=stage_name,
             auto_deploy=True,
         )
+        enable_access_logs(self, stage)
         cdk.CfnOutput(self, "WebSocketApiUrl", value=stage.url)
         return api, stage

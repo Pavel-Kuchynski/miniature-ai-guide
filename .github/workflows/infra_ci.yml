@@ -165,6 +165,22 @@ jobs:
           OPENAI_SECRET_NAME: placeholder-secret-name
         run: cdk synth
 
+      - name: Report cdk-nag findings (non-blocking)
+        # CDK_NAG=1 adds the AwsSolutions checks. Findings are printed in the
+        # log and never fail the job; the template is the same as above.
+        continue-on-error: true
+        working-directory: infra
+        env:
+          CDK_NAG: "1"
+          # Placeholder values: synth needs no real account.
+          AWS_ACCOUNT_ID: "123456789012"
+          AWS_REGION: eu-west-1
+          FRONTEND_ORIGIN: https://example.cloudfront.net
+          COGNITO_USER_POOL_ID: eu-west-1_Placeholder
+          COGNITO_CLIENT_ID: placeholderclientid
+          OPENAI_SECRET_NAME: placeholder-secret-name
+        run: cdk synth --quiet --output "${RUNNER_TEMP}/cdk-nag.out"
+
   diff:
     name: CDK diff (read-only)
     needs: test-and-synth

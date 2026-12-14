@@ -278,6 +278,34 @@ def test_api_has_one_named_stage_and_no_default_stage(api_template):
     assert names == [STAGE_NAME]
 
 
+ACCESS_LOG_FORMAT = {
+    "requestId": "$context.requestId",
+    "ip": "$context.identity.sourceIp",
+    "requestTime": "$context.requestTime",
+    "routeKey": "$context.routeKey",
+    "status": "$context.status",
+    "errorMessage": "$context.error.message",
+}
+
+
+def _assert_access_logs_go_to_a_30_day_log_group(template, stage):
+    """Check the stage logs JSON access logs to a 30-day log group."""
+    settings = stage["Properties"]["AccessLogSettings"]
+    log_group_id = settings["DestinationArn"]["Fn::GetAtt"][0]
+    log_group = template.to_json()["Resources"][log_group_id]
+    assert log_group["Type"] == "AWS::Logs::LogGroup"
+    assert log_group["Properties"]["RetentionInDays"] == 30
+    assert json.loads(settings["Format"]) == ACCESS_LOG_FORMAT
+
+
+def test_api_stage_writes_access_logs_to_a_30_day_log_group(api_template):
+    _, stage = next(
+        iter(api_template.find_resources("AWS::ApiGatewayV2::Stage").items())
+    )
+
+    _assert_access_logs_go_to_a_30_day_log_group(api_template, stage)
+
+
 def test_api_has_no_default_route(api_template):
     route_keys = list(_routes(api_template))
 
