@@ -419,13 +419,21 @@ Two deploy paths exist until the cutover:
 
 - The workflow above syncs the build to the hand-made bucket (`FRONTEND_S3_BUCKET`).
 - The CDK `FrontendStack` (`infra/`) uploads `frontend/dist` to the CDK frontend bucket and
-  invalidates the CloudFront distribution that serves it. It runs by hand, not from a workflow,
-  and the build must come after the foundation deploy, because the build needs the distribution
-  domain. The order is: deploy the foundation stack, copy the outputs, set the Cognito callback and
-  sign-out URLs and `FRONTEND_REDIRECT_URLS`, build with the real `VITE_*` values
-  (`npm run build`, never reuse the placeholder build that infra CI makes), deploy
-  `miniature-ai-dev-frontend` with the approved `cdk deploy`, then check in a browser. The steps
-  are in `infra/README.md` ("Frontend hosting and deploy").
+  invalidates the CloudFront distribution that serves it. `.github/workflows/deploy.yml` ("Deploy
+  CDK") does this on merge to `main` or manual dispatch, after `production` approval (the deploy
+  job runs only on `main`): it deploys the backend stacks, builds the frontend with the `ApiUrl`
+  and `WebSocketApiUrl` stack outputs and the Cognito variables, then deploys
+  `miniature-ai-dev-frontend`.
+
+Manual fallback (the build must come after the foundation deploy, because it needs the
+distribution domain). The steps are in `infra/README.md` ("Frontend hosting and deploy"):
+
+1. Deploy the foundation stack and copy the outputs.
+2. Set the Cognito callback and sign-out URLs and `FRONTEND_REDIRECT_URLS`.
+3. Build with the real `VITE_*` values (`npm run build`; never reuse the placeholder build that
+   infra CI makes).
+4. Deploy `miniature-ai-dev-frontend` with the approved `cdk deploy`.
+5. Check in a browser.
 
 Both paths need the same `VITE_*` values, so they can serve different builds until the cutover.
 
