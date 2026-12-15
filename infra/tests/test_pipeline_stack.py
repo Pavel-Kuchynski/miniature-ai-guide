@@ -52,7 +52,6 @@ def _build_deployed() -> Deployed:
         app,
         "test-foundation",
         name_prefix=NAME_PREFIX,
-        frontend_origin=FRONTEND_ORIGIN,
         env=env,
     )
     websocket = WebSocketApiStack(

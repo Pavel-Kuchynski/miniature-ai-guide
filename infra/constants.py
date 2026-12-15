@@ -2,8 +2,8 @@
 
 __all__ = ["CORS_MAX_AGE_SECONDS", "LOCAL_FRONTEND_ORIGIN"]
 
-# The origin of `npm run dev`. The deployed origins are `FRONTEND_ORIGIN`
-# (passed in) and the CDK distribution origin (added in FoundationStack).
+# The origin of `npm run dev`. The deployed origin is the CDK distribution
+# origin (added in FoundationStack and passed on to ApiStack).
 LOCAL_FRONTEND_ORIGIN = "http://localhost:5173"
 
 # Browser preflight cache, the value the existing CORS setup documents.
