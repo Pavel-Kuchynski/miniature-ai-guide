@@ -131,7 +131,9 @@ def test_build_app_passes_the_cognito_ids_to_the_authorizer(dist_path):
     ]
 
 
-def test_build_app_names_resources_from_stage_and_uses_frontend_origin(dist_path):
+def test_build_app_names_resources_from_stage_and_allows_the_distribution(
+    dist_path,
+):
     app = build_app(DEV_CONTEXT, dist_path)
 
     resources = (
@@ -155,14 +157,11 @@ def test_build_app_names_resources_from_stage_and_uses_frontend_origin(dist_path
     ]
     assert table_names == ["miniature-ai-dev-jobs"]
     assert len(uploads_origins) == 1
-    assert len(uploads_origins[0]) == 3
-    assert uploads_origins[0][:2] == [
-        "https://example.cloudfront.net",
-        "http://localhost:5173",
-    ]
-    # The third origin is the CloudFront distribution of the foundation
+    assert len(uploads_origins[0]) == 2
+    assert uploads_origins[0][0] == "http://localhost:5173"
+    # The second origin is the CloudFront distribution of the foundation
     # stack: "https://" plus its domain name.
-    prefix, domain = uploads_origins[0][2]["Fn::Join"][1]
+    prefix, domain = uploads_origins[0][1]["Fn::Join"][1]
     assert prefix == "https://"
     assert domain["Fn::GetAtt"][1] == "DomainName"
 
@@ -222,23 +221,54 @@ def test_build_app_allows_the_distribution_origin_in_the_api_cors(dist_path):
         for rule in r["Properties"]["CorsConfiguration"]["CorsRules"]
     ]
     assert len(api_origins) == 1
-    assert api_origins[0][:2] == [
-        "https://example.cloudfront.net",
-        "http://localhost:5173",
-    ]
+    assert len(api_origins[0]) == 2
+    assert api_origins[0][0] == "http://localhost:5173"
     # The full origin is "https://" plus the domain of the foundation
     # distribution, imported across stacks; the bucket CORS builds the
     # same string from the domain attribute of the distribution.
-    prefix, domain = api_origins[0][2]["Fn::Join"][1]
+    prefix, domain = api_origins[0][1]["Fn::Join"][1]
     assert prefix == "https://"
     export_name = domain["Fn::ImportValue"]
     assert export_name.startswith("miniature-ai-dev-foundation:")
     assert "FrontendDistribution" in export_name
     assert "DomainName" in export_name
-    assert uploads_origins[0][2]["Fn::Join"][1][0] == "https://"
-    assert uploads_origins[0][2]["Fn::Join"][1][1]["Fn::GetAtt"][1] == (
+    assert uploads_origins[0][1]["Fn::Join"][1][0] == "https://"
+    assert uploads_origins[0][1]["Fn::Join"][1][1]["Fn::GetAtt"][1] == (
         "DomainName"
     )
+
+
+def test_build_app_keeps_the_origins_unique_when_frontend_origin_is_the_distribution(
+    dist_path, monkeypatch
+):
+    # Regression: FRONTEND_ORIGIN used to be added next to the origin of
+    # the distribution. Once the variable held the live CloudFront
+    # origin, CloudFormation rejected the duplicate in the CORS rules.
+    monkeypatch.setenv("FRONTEND_ORIGIN", "https://d111111abcdef8.cloudfront.net")
+    app = build_app(DEV_CONTEXT, dist_path)
+    synthesised = app.synth()
+
+    origin_lists = []
+    for stack_name in ("miniature-ai-dev-foundation", "miniature-ai-dev-api"):
+        for resource in (
+            synthesised.get_stack_by_name(stack_name)
+            .template["Resources"]
+            .values()
+        ):
+            if resource["Type"] == "AWS::S3::Bucket":
+                for rule in resource["Properties"].get(
+                    "CorsConfiguration", {}
+                ).get("CorsRules", []):
+                    origin_lists.append(rule["AllowedOrigins"])
+            elif resource["Type"] == "AWS::ApiGatewayV2::Api":
+                origin_lists.append(
+                    resource["Properties"]["CorsConfiguration"]["AllowOrigins"]
+                )
+
+    assert len(origin_lists) == 3
+    for origins in origin_lists:
+        assert "https://d111111abcdef8.cloudfront.net" not in origins
+        assert len(origins) == 2
 
 
 def test_build_app_fails_the_synth_when_the_dist_folder_is_missing(tmp_path):

@@ -27,10 +27,10 @@ Each class lives in its own module.
 | `stage_config.py` | `StageConfig` (frozen dataclass: `stage`, `account`, `region`, `frontend_origin`, `cognito_user_pool_id`, `cognito_client_id`, `openai_secret_name`) and `load_stage_config(stage)` |
 | `constants.py` | Values both stacks use: the local development origin `http://localhost:5173` and the CORS preflight cache time (3000 s), so the bucket and API CORS lists cannot drift |
 | `constructs/python_lambda.py` | `PythonLambda(scope, id, *, source_dir, environment, timeout_seconds=15)`: a Python 3.12 function (256 MB, 15 s timeout unless `timeout_seconds` says otherwise) with its own log group (one month retention) and its own role (no managed policy, only log writes to that group). The asset is built by local pip bundling, see "Lambda packaging without Docker". The folder has no `__init__.py` on purpose (it would shadow the PyPI `constructs` package) |
-| `api_stack.py` | `ApiStack(scope, id, *, name_prefix, stage_name, frontend_origin, distribution_origin, cognito_user_pool_id, cognito_client_id, jobs_table, uploads_bucket, paint_queue)`: the three Lambdas with their roles, the HTTP API `<prefix>-api` with one stage named after the stage (`dev`), the JWT authorizer, the three routes and the output `ApiUrl`. See "API stack" |
+| `api_stack.py` | `ApiStack(scope, id, *, name_prefix, stage_name, distribution_origin, cognito_user_pool_id, cognito_client_id, jobs_table, uploads_bucket, paint_queue)`: the three Lambdas with their roles, the HTTP API `<prefix>-api` with one stage named after the stage (`dev`), the JWT authorizer, the three routes and the output `ApiUrl`. See "API stack" |
 | `websocket_api_stack.py` | `WebSocketApiStack(scope, id, *, name_prefix, stage_name, cognito_user_pool_id, cognito_client_id, jobs_table)`: the open_connection/close_connection Lambdas with their roles, the WebSocket API `<prefix>-websocket-api` with one stage named after the stage (`dev`), the `$connect`/`$disconnect` routes (no authorizer) and the output `WebSocketApiUrl`. See "WebSocket API stack" |
 | `pipeline_stack.py` | `PipelineStack(scope, id, *, name_prefix, openai_secret_name, jobs_table, uploads_bucket, paint_bucket, static_bucket, paint_queue, guide_creation_queue, result_queue, web_socket_stage)`: the paint, bedrock and result Lambdas with their roles and SQS event sources. See "Pipeline stack" |
-| `foundation_stack.py` | `FoundationStack(scope, id, *, name_prefix, frontend_origin)`: the jobs table `<prefix>-jobs` (key `jobId`, index `connectionId-index`, TTL `ttl`, point-in-time recovery, retained), the buckets `<prefix>-uploads`, `-paint`, `-static` and `-frontend` (private, encrypted, SSL-only, retained; uploads expire after 1 day, paint after 3; CORS on uploads and paint with `frontend_origin`, localhost and the distribution origin), the CloudFront distribution (OAC) in front of the frontend bucket (`self.distribution`), the queues `<prefix>-paint`, `-guide-creation` and `-result`, each with a `-dlq` queue, and one output per table, bucket and main queue name plus the distribution domain name and ID |
+| `foundation_stack.py` | `FoundationStack(scope, id, *, name_prefix)`: the jobs table `<prefix>-jobs` (key `jobId`, index `connectionId-index`, TTL `ttl`, point-in-time recovery, retained), the buckets `<prefix>-uploads`, `-paint`, `-static` and `-frontend` (private, encrypted, SSL-only, retained; uploads expire after 1 day, paint after 3; CORS on uploads and paint with localhost and the distribution origin), the CloudFront distribution (OAC) in front of the frontend bucket (`self.distribution`), the queues `<prefix>-paint`, `-guide-creation` and `-result`, each with a `-dlq` queue, and one output per table, bucket and main queue name plus the distribution domain name and ID |
 | `monitoring_stack.py` | `MonitoringStack(scope, id, *, name_prefix, paint_queue, dead_letter_queues, lambda_functions)`: ten CloudWatch alarms and nothing else (no SNS topic, no alarm or OK actions). See "Monitoring stack" |
 | `access_logs.py` | `enable_access_logs(scope, stage)`: gives an HTTP or WebSocket stage JSON access logs (request ID, IP, time, route key, status, error message) in a new log group with 30-day retention. Used by `ApiStack` and `WebSocketApiStack`. See "Access logs" |
 | `frontend_stack.py` | `FrontendStack(scope, id, *, frontend_bucket, distribution, frontend_dist_path)`: one `BucketDeployment` of the built frontend (`frontend/dist`) into the frontend bucket with a `/*` invalidation of the distribution. See "Frontend hosting and deploy" |
@@ -210,7 +210,7 @@ The CDK-owned site is a CloudFront distribution in front of the private frontend
   synthesises the app to prove it).
 - **CORS.** The CORS rules of the uploads and
   paint buckets (`foundation_stack.py`) and the CORS of the CDK-owned HTTP API (`api_stack.py`)
-  are set in code and allow `FRONTEND_ORIGIN`, `http://localhost:5173` and the distribution
+  are set in code and allow `http://localhost:5173` and the distribution
   origin, so do not edit them by hand in the console. The frontend and static buckets have no
   CORS.
 - **Outputs of `FoundationStack`.** `FrontendDistributionDomainName` and `FrontendDistributionId`,
@@ -315,9 +315,11 @@ step needs the developer's explicit approval.
   `miniature-ai-<stage>-monitoring` and `miniature-ai-<stage>-frontend`, so
   `miniature-ai-dev-foundation`, `miniature-ai-dev-api`, `miniature-ai-dev-websocket-api`,
   `miniature-ai-dev-pipeline`, `miniature-ai-dev-monitoring` and `miniature-ai-dev-frontend` today.
-- `FRONTEND_ORIGIN` is the origin of the CDK distribution (`https://<distribution domain>`): the
-  uploads and paint bucket CORS and the HTTP API CORS allow `FRONTEND_ORIGIN`,
-  `http://localhost:5173` and the distribution origin.
+- `FRONTEND_ORIGIN` is the origin of the CDK distribution (`https://<distribution domain>`). The
+  stacks no longer use it: the uploads and paint bucket CORS and the HTTP API CORS allow only
+  `http://localhost:5173` and the distribution origin, built from the distribution itself (a
+  duplicate in a CORS list makes CloudFormation reject the change set). The variable is still
+  required by `StageConfig` and the workflows until a follow-up removes it.
 
 ### GitHub repository secret and variables
 

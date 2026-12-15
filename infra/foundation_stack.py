@@ -53,7 +53,6 @@ class FoundationStack(cdk.Stack):
         construct_id: str,
         *,
         name_prefix: str,
-        frontend_origin: str,
         **kwargs: Any,
     ) -> None:
         """Create the stack.
@@ -62,15 +61,11 @@ class FoundationStack(cdk.Stack):
             scope: The parent construct.
             construct_id: The stack id.
             name_prefix: Prefix of every resource name (stage included).
-            frontend_origin: Origin the browser app is served from,
-                allowed by the CORS rules of the uploads and paint
-                buckets next to the local development origin and the
-                origin of the CloudFront distribution created here.
             **kwargs: Passed on to `cdk.Stack`.
         """
         super().__init__(scope, construct_id, **kwargs)
         self._name_prefix = name_prefix
-        self._allowed_origins = [frontend_origin, LOCAL_FRONTEND_ORIGIN]
+        self._allowed_origins = [LOCAL_FRONTEND_ORIGIN]
         self.jobs_table = self._create_jobs_table()
         self._create_buckets()
         self._create_queues()

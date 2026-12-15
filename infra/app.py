@@ -43,7 +43,6 @@ def build_app(
         app,
         f"{name_prefix}-foundation",
         name_prefix=name_prefix,
-        frontend_origin=config.frontend_origin,
         env=env,
     )
     api = ApiStack(
@@ -51,7 +50,6 @@ def build_app(
         f"{name_prefix}-api",
         name_prefix=name_prefix,
         stage_name=config.stage,
-        frontend_origin=config.frontend_origin,
         distribution_origin=(
             f"https://{foundation.distribution.distribution_domain_name}"
         ),

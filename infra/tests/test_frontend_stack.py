@@ -24,7 +24,6 @@ def _build(dist_path: Path) -> tuple[FoundationStack, FrontendStack]:
         app,
         "test-foundation",
         name_prefix=NAME_PREFIX,
-        frontend_origin=FRONTEND_ORIGIN,
         env=env,
     )
     frontend = FrontendStack(

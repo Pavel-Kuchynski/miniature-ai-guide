@@ -56,7 +56,6 @@ def template() -> Template:
         app,
         "test-foundation",
         name_prefix=NAME_PREFIX,
-        frontend_origin=FRONTEND_ORIGIN,
         env=cdk.Environment(account=FAKE_ACCOUNT, region=FAKE_REGION),
     )
     return Template.from_stack(stack)
@@ -277,7 +276,9 @@ def test_bucket_lifecycle_expires_only_uploads_and_paint(
         assert configuration == {"Rules": expected_rules}
 
 
-def test_uploads_bucket_allows_put_from_all_three_origins(template):
+def test_uploads_bucket_allows_put_from_the_local_and_distribution_origins(
+    template,
+):
     _, bucket = _bucket(template, UPLOADS_BUCKET)
 
     rules = bucket["Properties"]["CorsConfiguration"]["CorsRules"]
@@ -286,11 +287,7 @@ def test_uploads_bucket_allows_put_from_all_three_origins(template):
     assert rules == [
         {
             "AllowedMethods": ["PUT"],
-            "AllowedOrigins": [
-                FRONTEND_ORIGIN,
-                LOCAL_ORIGIN,
-                distribution_origin,
-            ],
+            "AllowedOrigins": [LOCAL_ORIGIN, distribution_origin],
             "AllowedHeaders": ["Content-Type"],
             "ExposedHeaders": ["ETag"],
             "MaxAge": 3000,
@@ -298,7 +295,9 @@ def test_uploads_bucket_allows_put_from_all_three_origins(template):
     ]
 
 
-def test_paint_bucket_allows_get_from_all_three_origins(template):
+def test_paint_bucket_allows_get_from_the_local_and_distribution_origins(
+    template,
+):
     _, bucket = _bucket(template, PAINT_BUCKET)
 
     rules = bucket["Properties"]["CorsConfiguration"]["CorsRules"]
@@ -307,11 +306,7 @@ def test_paint_bucket_allows_get_from_all_three_origins(template):
     assert rules == [
         {
             "AllowedMethods": ["GET"],
-            "AllowedOrigins": [
-                FRONTEND_ORIGIN,
-                LOCAL_ORIGIN,
-                distribution_origin,
-            ],
+            "AllowedOrigins": [LOCAL_ORIGIN, distribution_origin],
             "AllowedHeaders": ["*"],
             "ExposedHeaders": ["Content-Type", "Content-Length"],
             "MaxAge": 3000,
@@ -602,7 +597,6 @@ def test_stack_synthesises_without_a_circular_reference():
         app,
         "cycle-check",
         name_prefix=NAME_PREFIX,
-        frontend_origin=FRONTEND_ORIGIN,
         env=cdk.Environment(account=FAKE_ACCOUNT, region=FAKE_REGION),
     )
 

@@ -60,7 +60,6 @@ def deployed() -> Deployed:
         app,
         "test-foundation",
         name_prefix=NAME_PREFIX,
-        frontend_origin=FRONTEND_ORIGIN,
         env=env,
     )
     api = ApiStack(
@@ -68,7 +67,6 @@ def deployed() -> Deployed:
         "test-api",
         name_prefix=NAME_PREFIX,
         stage_name=STAGE_NAME,
-        frontend_origin=FRONTEND_ORIGIN,
         distribution_origin=DISTRIBUTION_ORIGIN,
         cognito_user_pool_id=USER_POOL_ID,
         cognito_client_id=CLIENT_ID,
@@ -202,7 +200,6 @@ def test_authorizer_issuer_uses_the_region_of_the_pool_id():
         app,
         "test-foundation",
         name_prefix=NAME_PREFIX,
-        frontend_origin=FRONTEND_ORIGIN,
         env=cdk.Environment(account=FAKE_ACCOUNT, region=FAKE_REGION),
     )
     api = ApiStack(
@@ -210,7 +207,6 @@ def test_authorizer_issuer_uses_the_region_of_the_pool_id():
         "test-api",
         name_prefix=NAME_PREFIX,
         stage_name=STAGE_NAME,
-        frontend_origin=FRONTEND_ORIGIN,
         distribution_origin=DISTRIBUTION_ORIGIN,
         cognito_user_pool_id="eu-central-1_Elsewhere",
         cognito_client_id=CLIENT_ID,
@@ -254,16 +250,14 @@ def test_route_invokes_the_function_of_its_module(
     }
 
 
-def test_cors_allows_the_three_origins_and_the_api_headers(api_template):
+def test_cors_allows_the_local_and_distribution_origins_and_the_api_headers(
+    api_template,
+):
     _, api = _only(api_template, "AWS::ApiGatewayV2::Api")
 
     cors = api["Properties"]["CorsConfiguration"]
 
-    assert cors["AllowOrigins"] == [
-        FRONTEND_ORIGIN,
-        LOCAL_ORIGIN,
-        DISTRIBUTION_ORIGIN,
-    ]
+    assert cors["AllowOrigins"] == [LOCAL_ORIGIN, DISTRIBUTION_ORIGIN]
     assert sorted(cors["AllowMethods"]) == ["OPTIONS", "POST", "PUT"]
     assert sorted(cors["AllowHeaders"]) == ["Authorization", "Content-Type"]
     assert cors["MaxAge"] == 3000
