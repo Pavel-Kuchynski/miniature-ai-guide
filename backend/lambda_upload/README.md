@@ -298,19 +298,15 @@ Once TASK-03 and TASK-04 are implemented:
 
 ## Deployment (AWS)
 
-Deployed manually via the AWS Console (no IaC yet — see
-`docs/lambda_upload_deployment_plan.md` for the intended CDK-based setup and open decisions).
+Deployed by CDK: `ApiStack` (`infra/api_stack.py`, `_create_lambda_upload`) bundles this
+folder with pip and deploys it through the single `.github/workflows/deploy.yml` workflow.
 
-- **Region**: `eu-central-1` (Frankfurt)
-- **S3 bucket**: `miniature-ai-guide-uploads-dev`
-  - Block all public access enabled; no versioning.
-- **Lambda function**: `lambda-upload`
+- **Lambda function**: `PythonLambda` construct (`infra/constructs/python_lambda.py`)
   - Runtime: Python 3.12
-  - Handler: `handler.lambda_handler`
-  - Memory: 128 MB, Timeout: 10 sec
-  - Environment variable: `UPLOAD_BUCKET_NAME=miniature-ai-guide-uploads-dev`
-    (`UPLOAD_URL_EXPIRES_SECONDS` left unset, uses the default of 900s)
-- **IAM execution role**: `lambda-upload-execution-role`
-  - Managed policy: `AWSLambdaBasicExecutionRole` (CloudWatch Logs)
-  - Inline policy `lambda-upload-s3-put-policy`: `s3:PutObject` scoped to
-    `arn:aws:s3:::miniature-ai-guide-uploads-dev/uploads/*` only
+  - Memory: 256 MB, Timeout: 15 sec (the construct defaults)
+  - Environment variable: `UPLOAD_BUCKET_NAME` is set to the CDK uploads bucket
+    (`UPLOAD_URL_EXPIRES_SECONDS` is not set, so the default of 900s applies)
+- **IAM execution role**: created by the construct
+  - `logs:CreateLogStream`, `logs:PutLogEvents` on the function's own log group (CloudWatch Logs), granted by the construct
+  - Inline statement: `s3:PutObject` scoped to the `uploads/*` objects of the uploads
+    bucket only

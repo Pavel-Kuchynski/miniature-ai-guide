@@ -1,6 +1,6 @@
 ---
 name: workflows-skill
-description: Create a new GitHub Actions workflow or change an existing one in .github/workflows/ by delegating to the devops subagent with this repository's workflow rules. Use this skill whenever the user asks to add a deploy workflow for a new backend Lambda, change a trigger, test step, packaging step or AWS auth in an existing workflow, add a CI job, fix a failing pipeline run, or says things like "create a workflow for backend/<module>", "update deploy_paint_lambda.yml", "add concurrency/environment to the deploy", "workflow for the frontend". Not for application code (use python-developer / javascript-developer) and not for provisioning AWS resources.
+description: Create a new GitHub Actions workflow or change an existing one in .github/workflows/ by delegating to the devops subagent with this repository's workflow rules. Use this skill whenever the user asks to change a trigger, test step or AWS auth in an existing workflow, add a CI job, fix a failing pipeline run, or says things like "update deploy.yml", "add a job to infra_ci.yml", "add concurrency/environment to the deploy". Not for application code (use python-developer / javascript-developer) and not for changing CDK stacks or AWS resources (use the aws-architect / devops agents).
 ---
 # Workflows skill
 
@@ -17,9 +17,8 @@ Read the files that match the task (and pass the same paths to the agent). Paths
 
 | File | Covers | Read when |
 |---|---|---|
-| `references/lambda-deploy-workflow.md` | context (no IaC), naming, header comment, triggers, permissions/concurrency/env, test and deploy jobs, PR checks | any backend Lambda workflow, new or changed |
-| `references/packaging.md` | rsync excludes, boto3 filtering, Lambda-platform wheels, compiled-dependency check | the workflow zips code or bundles dependencies |
-| `references/frontend-workflow.md` | Vite build, S3 sync, CloudFront, environment gate | `deploy-frontend.yml` |
+| `references/cdk-deploy-workflow.md` | the workflows in `.github/workflows/`, naming, header comment, triggers, permissions/concurrency, deploy job, tests | any workflow, new or changed |
+| `references/packaging.md` | how the CDK construct bundles Lambda code | the task touches packaging or dependencies |
 | `references/security.md` | OIDC, permissions, action pinning, injection, IAM scoping | always |
 
 ## Reference workflows
@@ -28,29 +27,27 @@ Copy conventions from the closest existing file in `.github/workflows/`:
 
 | Need | Copy from |
 |---|---|
-| Plain Lambda, no bundled deps, pytest | `deploy_start_job.yml` |
-| Plain Lambda, unittest | `deploy_lambda_upload.yml` |
-| Bundled pure-Python deps, boto3 filtered | `deploy_bedrock_lambda.yml`, `deploy_open_connection.yml` |
-| Compiled deps plus verify step | `deploy_paint_lambda.yml` |
-| Static site to S3 plus CloudFront | `deploy-frontend.yml` |
+| CDK deploy (environment, OIDC, two-phase deploy) | `deploy.yml` |
+| PR gate for infra (tests, synth, diff) | `infra_ci.yml` |
 | PR test matrix | `run_unit_tests.yml` |
+| Lint gate | `lint.yml` |
 
 ## Step 1: Gather facts
 
 Decide whether this is a new workflow or a change to an existing one, then collect what the agent needs. Read these yourself so the brief is concrete:
 
-- **New backend Lambda:** `backend/<module>/` (handler, `requirements.txt`, `requirements-dev.txt`, `tests/`, `README.md`). Determine the test framework, whether dependencies must be bundled, and whether any are compiled (pydantic, Pillow, cryptography).
+- **New backend module:** it is added to the CDK app, not to a new workflow. Check that the discovery steps of `deploy.yml`, `infra_ci.yml` and `run_unit_tests.yml` pick up its `tests/` folder and the test framework matches.
 - **Change to an existing workflow:** the current file plus the closest sibling from the table above.
 - **Pipeline failure:** the run link or log. If `gh` is available, `gh run view <id> --log-failed`.
 
-Ask the user only for what you cannot infer: a function-name variable that deviates from `<MODULE>_FUNCTION_NAME`, whether prod needs manual approval, and any trigger other than push to `main`. Otherwise use the defaults in the references.
+Ask the user only for what you cannot infer: whether a change needs manual approval in the `dev` environment, and any trigger other than push to `main`. Otherwise use the defaults in the references.
 
 ## Step 2: Brief the devops subagent
 
 Launch the `devops` agent (Agent tool, `subagent_type: "devops"`). The prompt must contain:
 - the task and the exact files to create or edit;
 - the facts from Step 1 (module, test framework, dependencies, env vars, trigger);
-- the absolute paths of the reference files to read first (at least `lambda-deploy-workflow.md` and `security.md`, plus `packaging.md` or `frontend-workflow.md` as relevant) and the sibling workflow to copy from;
+- the absolute paths of the reference files to read first (at least `cdk-deploy-workflow.md` and `security.md`, plus `packaging.md` as relevant) and the sibling workflow to copy from;
 - constraints: edit files only, do not commit or push, do not run mutating AWS CLI commands, report in under 200 words what changed per file and anything skipped.
 
 ## Step 3: Verify
@@ -59,15 +56,14 @@ Do not trust the summary. Run `git diff -- .github/workflows` and check against 
 
 ## Step 4: Report
 
-Two or three sentences: which files changed, anything left for the user to configure in GitHub/AWS (repo variables, IAM role permissions, Environment reviewers, Lambda env vars), and that nothing was committed.
+Two or three sentences: which files changed, anything left for the user to configure in GitHub/AWS (repo variables and secrets, IAM role permissions, Environment reviewers), and that nothing was committed.
 
 ## Checklist before reporting
 
-- [ ] File name, `name:`, header comment and prerequisites match the module.
-- [ ] Path filter includes the module directory and the workflow file.
+- [ ] File name, `name:` and header comment match what the workflow does; prerequisites are listed.
+- [ ] Path filter of a deploy workflow includes the workflow file itself.
 - [ ] `permissions`, `concurrency` and `env` blocks are present and match the pattern.
-- [ ] `test` gates `deploy`; the test command matches the module's framework.
-- [ ] Packaging excludes tests and requirements files; boto3 and stubs are not bundled; compiled deps use the Lambda platform flags.
-- [ ] OIDC auth, function name from a repo variable, `wait function-updated` present.
-- [ ] No secrets, no hardcoded ARNs or names, YAML parses.
-- [ ] Report lists the repo variables and AWS setup the user still has to do.
+- [ ] Tests gate the deploy; the test command matches the module's framework.
+- [ ] OIDC auth, role ARN from a secret, values from `vars.*`.
+- [ ] No secrets, no hardcoded ARNs, account IDs or names, YAML parses (and `actionlint` is clean if available).
+- [ ] Report lists the repo variables, secrets and AWS setup the user still has to do.

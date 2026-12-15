@@ -8,7 +8,7 @@ grows, but keep new code framework-free unless that decision is revisited.
 
 ## Prerequisites
 
-- Node.js 24 and npm (what CI uses: `.github/workflows/deploy-frontend.yml`,
+- Node.js 24 and npm (what CI uses: `.github/workflows/deploy.yml`,
   `run_unit_tests.yml`). Older lines also work: 20.19+, or 22.13+ (jsdom needs 22.13 on the 22 line).
 
 ## Setup
@@ -43,9 +43,8 @@ VITE_COGNITO_HOSTED_UI_DOMAIN=<hosted-ui-domain>
 VITE_FRONTEND_REDIRECT_URLS=http://localhost:5173,https://<cloudfront-domain>
 ```
 
-- `VITE_API_BASE_URL` is the base URL of the deployed REST API Gateway stage — find it in the
-  API Gateway console (or from whoever deployed the stack) as the "Invoke URL" for the
-  relevant stage; it should include the stage path (e.g. `.../miniature-ai-guide`) but not
+- `VITE_API_BASE_URL` is the base URL of the deployed HTTP API stage — the `ApiUrl` output of the
+  `miniature-ai-dev-api` stack (or ask whoever deployed it); it should include the stage path (e.g. `.../miniature-ai-guide`) but not
   a trailing slash or endpoint-specific path segments like `/upload-urls`.
   It's read at build/dev-server start time by Vite (`import.meta.env.VITE_API_BASE_URL`) and
   consumed via `getApiBaseUrl()` in `src/api.js`.
@@ -63,10 +62,11 @@ VITE_FRONTEND_REDIRECT_URLS=http://localhost:5173,https://<cloudfront-domain>
   is the Hosted UI domain (host name without `https://`), and `VITE_FRONTEND_REDIRECT_URLS` is a
   comma-separated list of origins (entries are trimmed, empty entries dropped) that must exactly
   match the app client's callback and sign-out URLs.
-- CI bakes `VITE_API_BASE_URL` and `VITE_WS_BASE_URL` into the production build from the GitHub
-  repository variables of the same names (the Cognito keys come from `COGNITO_USER_POOL_ID`,
-  `COGNITO_CLIENT_ID`, `COGNITO_HOSTED_UI_DOMAIN` and `FRONTEND_REDIRECT_URLS`; see Deployment below). The host names in the workflow comments and in this file
-  are examples; they must match those variables.
+- The CDK deploy (`.github/workflows/deploy.yml`) builds `VITE_API_BASE_URL` and `VITE_WS_BASE_URL`
+  from the `ApiUrl` and `WebSocketApiUrl` stack outputs, not from GitHub variables. The Cognito
+  keys come from the variables `COGNITO_USER_POOL_ID`, `COGNITO_CLIENT_ID`,
+  `COGNITO_HOSTED_UI_DOMAIN` and `FRONTEND_REDIRECT_URLS` (see Deployment below). The host
+  names in this file are examples.
 - Restart `npm run dev` after creating or changing `.env.local` — Vite only reads env files
   on startup.
 
@@ -108,7 +108,7 @@ contains an ID/access token, an `Authorization` value, a `token=` or `accessToke
 parameter, or a presigned-URL signature. Add a case there when a new module logs anything near credentials.
 
 CI runs the same suite: the `frontend-test` job of `run_unit_tests.yml` (on pull requests)
-and the `test` job of `deploy-frontend.yml` (which gates the build and deploy).
+and the `frontend-test` job of `deploy.yml` (which gates the deploy).
 
 ## Linting & formatting
 
@@ -240,14 +240,12 @@ go through one message section, rendered once under the actions row
 ### Assumptions made (flag before deploying)
 
 - **Endpoint**: `POST {VITE_API_BASE_URL}/upload-urls`, matching `backend/lambda_upload`'s
-  request contract (`fileNames/contentTypes` in the JSON body). A stage is deployed at this
-  path, but as of this writing the API Gateway resource does not have a working CORS
-  preflight (`OPTIONS`) response configured — browser requests from the Vite dev server
-  (`http://localhost:5173`) fail with a CORS error / 403 on the `OPTIONS` request. This must
-  be fixed on the API Gateway side (an `OPTIONS` method on `/upload-urls` — e.g. via "Enable
-  CORS" in the console or a mock integration — returning
-  `Access-Control-Allow-Origin`/`-Headers`/`-Methods`); it is not something the frontend can
-  work around. See `src/api.js` for the client-side diagnostics added to help confirm this.
+  request contract (`fileNames/contentTypes` in the JSON body). `ApiStack` (`infra/api_stack.py:187-202`,
+  `cors_preflight` of the HTTP API) configures CORS: allowed origins are `<frontend-origin>`, the
+  local Vite origin (`http://localhost:5173`) and the CloudFront origin (`infra/api_stack.py:85-89`),
+  methods `POST`/`PUT`/`OPTIONS`, headers `Authorization`/`Content-Type`. The frontend cannot work
+  around a CORS failure; check that stack setting. See `src/api.js` for the client-side diagnostics
+  that help confirm a CORS problem.
 - **API base URL**: read from the `VITE_API_BASE_URL` build-time env var (set it in a
   `.env.local` file, which is git-ignored), defaulting to `""` (same-origin), via
   `getApiBaseUrl()` in `src/api.js`.
@@ -261,24 +259,12 @@ go through one message section, rendered once under the actions row
   anywhere in `docs/`, chosen as a reasonable default; adjust in `src/validation.js` if the
   product has different requirements.
 - **S3 bucket CORS (separate from the API Gateway CORS above)**: once the presigned-URL
-  request succeeds, the browser `PUT`s each file directly to S3
-  (`miniature-ai-guide-uploads-dev` as of this writing). This is a *second*, independent CORS
-  hop: the S3 bucket itself must have a CORS configuration allowing the frontend's origin,
-  or the browser blocks the request and `src/uploadClient.js` surfaces it as "Network error
-  while uploading to S3." — this cannot be fixed from frontend code; it requires an
-  `S3 PutBucketCors` configuration on the upload bucket, e.g.:
-
-  ```json
-  [
-    {
-      "AllowedOrigins": ["http://localhost:5173", "https://<deployed-frontend-domain>"],
-      "AllowedMethods": ["PUT"],
-      "AllowedHeaders": ["Content-Type"],
-      "ExposeHeaders": ["ETag"],
-      "MaxAgeSeconds": 3000
-    }
-  ]
-  ```
+  request succeeds, the browser `PUT`s each file directly to the S3 uploads bucket. This is a
+  *second*, independent CORS hop: the bucket itself must allow the frontend's origin, or the
+  browser blocks the request and `src/uploadClient.js` surfaces it as "Network error while
+  uploading to S3." This cannot be fixed from frontend code: `FoundationStack`
+  (`infra/foundation_stack.py`) configures the CORS of the uploads bucket (`PUT`,
+  `Content-Type` header, `ETag` exposed) for the allowed frontend origins.
 
   Also note that the `Content-Type` header sent with the `PUT` must exactly match the
   `ContentType` the presigned URL was generated with (`backend/lambda_upload` signs it into
@@ -391,77 +377,43 @@ exclusively through documented API Gateway endpoints secured by Cognito:
   image is revoked when it is replaced, cleared (new file, remove image, "Start Over") or
   when a download finishes after the user left the job.
   The presigned URLs are fetched cross-origin, so the paint S3 bucket needs a CORS rule
-  allowing `GET` from the site origin.
+  allowing `GET` from the site origin; `FoundationStack` sets it.
 
 No AWS credentials or secrets are ever stored in this frontend; the only credential the
 client holds is a Cognito session token obtained through the auth flow.
 
 ## Deployment
 
-`.github/workflows/deploy-frontend.yml` deploys on every push to `main` that touches
-`frontend/**` (and on manual `workflow_dispatch`). Jobs run in order:
+`.github/workflows/deploy.yml` ("Deploy CDK") deploys the frontend together with the backend
+stacks on every push to `main` that touches `backend/**`, `frontend/**` or `infra/**` (and on
+manual `workflow_dispatch`). The `deploy` job runs only on `main`, in the `dev` GitHub
+environment, after its reviewers approve. Jobs run in order:
 
-1. `test` — `npm ci` and `npm test`. A failure blocks the build and deploy.
-2. `build` — `npm ci` and `npm run build`, with `VITE_API_BASE_URL` and `VITE_WS_BASE_URL`
-   taken from the GitHub repository variables of the same name, and `VITE_COGNITO_USER_POOL_ID`,
-   `VITE_COGNITO_CLIENT_ID`, `VITE_COGNITO_HOSTED_UI_DOMAIN` and `VITE_FRONTEND_REDIRECT_URLS`
-   taken from the variables `COGNITO_USER_POOL_ID`, `COGNITO_CLIENT_ID`,
-   `COGNITO_HOSTED_UI_DOMAIN` and `FRONTEND_REDIRECT_URLS`. The `deploy` job's configuration check
-   fails the run if one of them is empty.
-3. `deploy` — assumes the AWS OIDC deploy role, runs `aws s3 sync` of `dist/` to
-   `FRONTEND_S3_BUCKET` (with `--delete`), and invalidates CloudFront when
-   `CLOUDFRONT_DISTRIBUTION_ID` is set. Only this job requests the `id-token: write` permission.
+1. `test` and `frontend-test` (and `infra-test`) — the backend, frontend (`npm ci`, `npm test`)
+   and infra unit tests. A failure blocks the deploy.
+2. `deploy` — the steps run in this order:
+   1. Build a placeholder `frontend/dist` (placeholder `VITE_*` values), only so that `cdk` can
+      synthesise: `FrontendStack` reads that folder.
+   2. Assume the CDK deploy role via OIDC and deploy the backend stacks (foundation, api,
+      websocket-api, pipeline, monitoring), writing the stack outputs to a file.
+   3. Read `ApiUrl` and `WebSocketApiUrl` from the outputs (the run fails if one is empty) and
+      build the real frontend with them as `VITE_API_BASE_URL` and `VITE_WS_BASE_URL`. The four
+      Cognito keys come from the variables `COGNITO_USER_POOL_ID`, `COGNITO_CLIENT_ID`,
+      `COGNITO_HOSTED_UI_DOMAIN` and `FRONTEND_REDIRECT_URLS`; the configuration check at the
+      start of the job fails the run if one of them is empty.
+   4. Deploy `miniature-ai-dev-frontend`: `FrontendStack` (`infra/frontend_stack.py`) uploads
+      `frontend/dist` to the CDK frontend bucket and invalidates the CloudFront distribution.
 
-The workflow header comments list the required GitHub variables and the one-time AWS setup
-(bucket, OIDC provider, deploy role).
+The workflow header comments list the required GitHub configuration and the one-time AWS setup
+(bootstrap and the deploy role).
 
-Two deploy paths exist until the cutover:
+Manual fallback (the build must come after the backend deploy, because it needs the stack
+outputs and the distribution domain). The steps are in `infra/README.md` ("Frontend hosting and
+deploy"):
 
-- The workflow above syncs the build to the hand-made bucket (`FRONTEND_S3_BUCKET`).
-- The CDK `FrontendStack` (`infra/`) uploads `frontend/dist` to the CDK frontend bucket and
-  invalidates the CloudFront distribution that serves it. `.github/workflows/deploy.yml` ("Deploy
-  CDK") does this on merge to `main` or manual dispatch, after `dev` approval (the deploy
-  job runs only on `main`): it deploys the backend stacks, builds the frontend with the `ApiUrl`
-  and `WebSocketApiUrl` stack outputs and the Cognito variables, then deploys
-  `miniature-ai-dev-frontend`.
-
-Manual fallback (the build must come after the foundation deploy, because it needs the
-distribution domain). The steps are in `infra/README.md` ("Frontend hosting and deploy"):
-
-1. Deploy the foundation stack and copy the outputs.
+1. Deploy the foundation and backend stacks and copy the outputs.
 2. Set the Cognito callback and sign-out URLs and `FRONTEND_REDIRECT_URLS`.
 3. Build with the real `VITE_*` values (`npm run build`; never reuse the placeholder build that
    infra CI makes).
 4. Deploy `miniature-ai-dev-frontend` with the approved `cdk deploy`.
 5. Check in a browser.
-
-Both paths need the same `VITE_*` values, so they can serve different builds until the cutover.
-
-Manual alternative: run `npm run build` and sync the contents of `dist/` to the target S3 bucket
-configured for static website hosting.
-
-CORS must be configured on the S3 bucket to allow the frontend's origin to fetch the presigned
-S3 URLs for the result image and JSON.
-```json
-
-[
-  {
-    "AllowedOrigins": [
-      "https://dxxxxxxxxxxxx.cloudfront.net",
-      "http://localhost:5173"
-    ],
-    "AllowedMethods": [
-      "GET"
-    ],
-    "AllowedHeaders": [
-      "*"
-    ],
-    "ExposeHeaders": [
-      "Content-Type",
-      "Content-Length"
-    ],
-    "MaxAgeSeconds": 3000
-  }
-]
-
-```

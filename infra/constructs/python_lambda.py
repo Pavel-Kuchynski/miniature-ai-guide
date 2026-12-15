@@ -44,12 +44,12 @@ EXCLUDED_FROM_ASSET = (
 def _install_requirements(requirements_file: Path, output_dir: Path) -> None:
     """Install the requirements for the Lambda runtime into a folder.
 
-    The pip options follow the packaging step of the deploy workflows
-    (`deploy_paint_lambda.yml`): wheels built for the Lambda platform,
-    whatever machine runs the synth. `--no-compile` (not in the
-    workflow) keeps the interpreter that runs the synth from writing
-    its `.pyc` files into the asset, so the asset hash does not depend
-    on the machine.
+    The platform flags (`--platform`, `--implementation`,
+    `--python-version`, `--only-binary`) make pip fetch wheels built
+    for the Lambda platform, whatever machine runs the synth.
+    `--no-compile` keeps the interpreter that runs the synth from
+    writing its `.pyc` files into the asset, so the asset hash does
+    not depend on the machine.
 
     Raises:
         subprocess.CalledProcessError: pip failed.
