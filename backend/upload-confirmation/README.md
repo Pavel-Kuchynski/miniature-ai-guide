@@ -274,9 +274,11 @@ pytest tests/test_handler.py::TestLambdaHandler::test_duplicate_confirmation_by_
 
 ## Deployment and IAM
 
-- The execution role is defined outside this repository. The ownership change does not
+- The function and its execution role are created by CDK (`ApiStack._create_upload_confirmation`
+  in `infra/api_stack.py`), which grants `s3:ListBucket` on the uploads bucket under `uploads/`
+  and `dynamodb:PutItem`/`GetItem` on the jobs table. The ownership change does not
   require any IAM change: it adds no new AWS calls (the same S3 listing and DynamoDB
   `PutItem`/`GetItem` as before).
-- No new environment variables are required. The deploy workflow
-  (`.github/workflows/deploy_upload_confirmation.yml`) sets `UPLOAD_BUCKET_NAME` and
+- No new environment variables are required. `ApiStack`
+  (`infra/api_stack.py`, `_create_upload_confirmation`) sets `UPLOAD_BUCKET_NAME` and
   `JOBS_TABLE_NAME`.

@@ -33,12 +33,6 @@ name: Deploy CDK
 #   A failed stack update is rolled back by CloudFormation (the CLI default);
 #   stacks deployed earlier in the run stay deployed, the next run converges.
 #
-# --- Old workflows run on the same merge --------------------------------------
-#   The old deploy_*.yml workflows and deploy-frontend.yml also run on the
-#   same merge to main (each with its own paths filter). They update the
-#   hand-made resources (Lambdas by name, the hand-made frontend bucket), not
-#   the CDK stacks. Both paths stay until the cutover (CDK S9).
-#
 # --- Required GitHub configuration ------------------------------------------
 #   - environment `dev`   with required reviewers (Settings >
 #                           Environments). Create it BEFORE the first run:
