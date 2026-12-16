@@ -37,17 +37,19 @@ Required variables are read with `os.environ[...]`; an unset one raises `KeyErro
 point of use. Optional variables are read at call time. A blank value counts as unset. A
 non-integer or non-positive numeric value raises `ValueError`.
 
-The paint Lambda sends its trigger message to its `GUIDE_CREATION_QUEUE_URL`, which is the
-SQS queue this Lambda is subscribed to.
+The paint Lambda sends messages to `GUIDE_CREATION_QUEUE_URL`. [PipelineStack](../../infra/pipeline_stack.py)
+subscribes Bedrock to that guide-creation queue. Bedrock only needs the result queue URL to send
+notifications.
 
 ## `lambda_handler(event, context) -> None`
 
 Orchestration only. Each numbered step is a helper in `handler.py`.
 
-1. `parse_job_id(event)` reads `jobId` from `Records[0].body`. `ValueError` if invalid (DLQ).
-2. `get_job_status(job_id)` reads the job. `ValueError` if the job is missing or not
-   `PAINTED` (DLQ).
-3. `_process_painted_image(job_id)` runs steps 3 to 7:
+1. `parse_job_id(event)` reads `jobId` from `Records[0].body`. An invalid ID raises `ValueError`.
+2. `get_job_status(job_id)` reads the job. For `COMPLETED`, resend the result notification
+   and return. A missing job or any status other than `PAINTED` or `COMPLETED` raises `ValueError`.
+3. For `PAINTED`, skip to step 4 if `result_exists(job_id)` finds `result.json`.
+   Otherwise `_process_painted_image(job_id)` runs these steps:
    1. `download_painted_image_from_s3(job_id)`: exactly one non-empty `.png` under
       `painted_images/<jobId>/` (`result.json` is ignored).
    2. `fetch_prompt_from_s3()`: prompt from `STATIC_BUCKET_NAME`.
@@ -58,13 +60,12 @@ Orchestration only. Each numbered step is a helper in `handler.py`.
       (non-empty list, uppercase 6-digit hex, no `#`).
    5. `upload_result_to_s3(job_id, result)`: writes the validated JSON as-is to
       `painted_images/<jobId>/result.json`.
-4. `notify_result(job_id)` sends the COMPLETED message to `RESULT_QUEUE_URL`.
-5. `_mark_completed(job_id)` moves the job `PAINTED` to `COMPLETED` (conditional write).
+4. `_notify_result_or_raise(job_id, log)` calls `notify_result(job_id)` to send the
+   `COMPLETED` message to `RESULT_QUEUE_URL`.
+5. `update_job_status(job_id, JobStatus.COMPLETED)` conditionally moves the job from
+   `PAINTED` to `COMPLETED`.
 
-A failure in step 3 marks the job `FAILED` and returns without raising. A failure in
-step 4 or 5 is logged and re-raised so SQS redelivers the message. The job stays
-`PAINTED`, and a redelivery skips Bedrock when `result.json` already exists. The result notification is sent
-**before** the `COMPLETED` write; do not reorder these.
+The result notification is sent **before** the `COMPLETED` write so a failed send can be retried.
 
 ### Public functions
 
@@ -79,19 +80,23 @@ step 4 or 5 is logged and re-raised so SQS redelivers the message. The job stays
 | `get_job_status(job_id) -> str \| None` | `ClientError`, `KeyError` (`JOBS_TABLE_NAME`) |
 | `update_job_status(job_id, status: JobStatus) -> None` | `ClientError` (including `ConditionalCheckFailedException` when the job is not `PAINTED`), `KeyError` (`JOBS_TABLE_NAME`) |
 | `notify_result(job_id) -> None` | `ClientError`, `KeyError` (`RESULT_QUEUE_URL`) |
-| `lambda_handler(event, context) -> None` | `ValueError` (bad jobId, unknown job, wrong status), `ClientError` and `KeyError` from the initial status read |
+| `lambda_handler(event, context) -> None` | `ValueError` (bad jobId, unknown job, wrong status), missing configuration (`KeyError`), AWS errors during status reads, result existence checks, result notification or the `COMPLETED` write |
 
 ## Failure handling
 
+An exception that escapes the handler leaves the message on the guide-creation queue for
+retry. After three unsuccessful receives, [SQS moves it to the guide-creation DLQ](../../infra/README.md#pipeline-stack).
+
 | Situation | Behavior |
 |---|---|
-| `jobId` missing or invalid | Logged at `parse_input` with `jobId=unknown`; `ValueError` (DLQ) |
-| Job not found, or not `PAINTED` | Logged at `validate_job`; `ValueError` (DLQ) |
-| Any error inside `_process_painted_image` (S3, prompt, Bedrock, validation, upload) | Logged at `bedrock_error` with traceback; `_mark_failed` writes `FAILED` (conditional on `PAINTED`); then `_report_failure` sends a `FAILED` message with a client-safe reason (`Guide generation failed: <exception class name>`) to the result queue (a failed send is logged at `report_failure_error` and swallowed); return. |
-| `FAILED` write fails | Logged at `update_status_failed_error` with traceback; swallowed, return |
-| Result notification fails | Logged at `notify_error` with traceback; re-raised so SQS redelivers. The job stays `PAINTED`; the `COMPLETED` write is skipped. |
+| `jobId` missing or invalid | Logs `parse_input` with `jobId=unknown` and raises `ValueError`. |
+| Job missing or status neither `PAINTED` nor `COMPLETED` | Logs `validate_job` and raises `ValueError`. |
+| Error reading the job or checking for `result.json` | Propagates before processing starts. |
+| Error inside `_process_painted_image` other than `KeyError` | Logs `bedrock_error` with traceback. `_mark_failed` writes `FAILED` (conditional on `PAINTED`). `_report_failure` sends a `FAILED` message with a client-safe reason (`Guide generation failed: <exception class name>`) to the result queue. A failed send is logged at `report_failure_error` and swallowed. The handler returns normally. |
+| `FAILED` write fails | Logs `update_status_failed_error` with traceback and still attempts to send the failure notification. |
+| AWS error sending the `COMPLETED` notification | Logs `notify_error` with traceback and re-raises. The job status stays unchanged. |
 | `COMPLETED` write fails | Logged at `update_status_completed_error` with traceback; re-raised so SQS redelivers (a redelivery skips Bedrock when `result.json` exists), no success log |
-| `KeyError` for a missing env var during the initial status read | Propagates (configuration error, DLQ) |
+| Missing configuration (`KeyError`) during processing or completion | Propagates without marking the job `FAILED`. |
 
 Swallowed failures log the exception text in `message` and the traceback in `exception`. The
 Lambda returns no response body, so nothing is returned to a client.
@@ -124,7 +129,9 @@ Missing `jobId` or `stage` is rendered as `unknown`.
 |---|---|
 | `parse_input` | Unusable SQS message |
 | `orchestrate` | Invocation context (the adapter default) |
-| `validate_job` | Job not found or not `PAINTED` |
+| `validate_job` | Job missing or status neither `PAINTED` nor `COMPLETED` |
+| `redelivery` | Job already `COMPLETED`, resending the result notification |
+| `skip_bedrock` | Job still `PAINTED` with `result.json` already stored |
 | `download_image`, `fetch_prompt`, `invoke_bedrock`, `upload_result` | Step start |
 | `bedrock_response` | Raw model reply, logged before validation |
 | `bedrock_error` | Processing failed; job marked `FAILED` |
@@ -135,7 +142,7 @@ Missing `jobId` or `stage` is rendered as `unknown`.
 
 ## Message formats
 
-Input (SQS body of the paint queue message):
+Input (SQS message body on the guide-creation queue):
 
 ```json
 {"jobId": "<uuid>"}
@@ -164,13 +171,11 @@ Stored object `painted_images/<jobId>/result.json` (the validated model document
 - Each Bedrock call makes at most `BEDROCK_MAX_ATTEMPTS` = 2 total attempts (standard
   retry mode, one retry). Each attempt has a read timeout of
   `BEDROCK_READ_TIMEOUT_SECONDS` (default 300 s).
-- Worst case for one Bedrock call: 2 x 300 = 600 s, plus S3, SQS and DynamoDB calls and
-  retry backoff. Raising the read timeout raises this worst case.
-- The Lambda timeout is set in `infra/pipeline_stack.py` (`BEDROCK_TIMEOUT_SECONDS` = 900 s).
-  It must stay above the worst case with a margin (660 s or more) and at most the 900 s
-  Lambda maximum.
-- The constants and their budget comment are in `handler.py`.
-- The SQS visibility timeout must exceed the Lambda timeout.
+- [PipelineStack](../../infra/pipeline_stack.py) sets `BEDROCK_TIMEOUT_SECONDS` to 900 s.
+  Two 300 s reads use 600 s of that budget, leaving 300 s for connections, retry backoff,
+  S3, SQS and DynamoDB. Increasing the read timeout reduces this margin.
+- [FoundationStack](../../infra/foundation_stack.py) sets the guide-creation queue's
+  visibility timeout to 1800 s, longer than the Lambda timeout.
 
 ## Development
 
@@ -190,7 +195,7 @@ credentials or network access. Use `pytest -p no:cacheprovider` to skip writing 
 ## Deployment
 
 - **Runtime**: Python 3.12
-- **Trigger**: SQS (paint queue)
+- **Trigger**: SQS guide-creation queue, one message per invocation
 - **Timeout**: 900 s, set in `infra/pipeline_stack.py`. See [Timeouts and retries](#timeouts-and-retries).
 
 ### Example IAM execution role
@@ -251,10 +256,10 @@ Permissions policy:
       "Resource": "arn:aws:dynamodb:<region>:<account-id>:table/<jobs-table>"
     },
     {
-      "Sid": "ConsumePaintQueue",
+      "Sid": "ConsumeGuideCreationQueue",
       "Effect": "Allow",
       "Action": ["sqs:ReceiveMessage", "sqs:DeleteMessage", "sqs:GetQueueAttributes"],
-      "Resource": "arn:aws:sqs:<region>:<account-id>:<paint-queue>"
+      "Resource": "arn:aws:sqs:<region>:<account-id>:<guide-creation-queue>"
     },
     {
       "Sid": "SendResult",
