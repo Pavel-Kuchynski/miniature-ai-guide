@@ -819,7 +819,7 @@ def lambda_handler(event: dict[str, Any], context: Any) -> None:
       the OpenAI call, otherwise paint the reference image (see `_paint_reference_image`) and
       upload it. Then write PAINTED, send the guide-creation message and the image-ready
       message.
-    - Any other status is rejected (`ValueError`, DLQ).
+    - Any other status raises `ValueError`. SQS retries before moving the message to the DLQ.
 
     The image-ready message (`jobId`, `status` PAINTED) goes to the result queue after the
     guide-creation message, so Bedrock is never delayed by it. It is sent only when the
@@ -839,9 +839,8 @@ def lambda_handler(event: dict[str, Any], context: Any) -> None:
         context: Lambda context object (unused).
 
     Raises:
-        ValueError: If the jobId is missing or invalid, the job item does not exist
-            (`JobNotFoundError` is converted to ValueError so the message goes to the
-            dead-letter queue), or the job is neither IN_PROGRESS nor PAINTED.
+        ValueError: If the jobId is missing or invalid, the job item does not exist,
+            or the job is neither IN_PROGRESS nor PAINTED.
         botocore.exceptions.ClientError: Transient DynamoDB, S3 or SQS errors, re-raised so
             SQS retries. A DynamoDB error on the PAINTED write is one example.
         botocore.exceptions.BotoCoreError: Connection-level SQS errors, re-raised so SQS retries.

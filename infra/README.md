@@ -137,7 +137,12 @@ queue.
   `WebSocketApiStack`.
 - **Event sources.** `paint` reads the paint queue, `bedrock` the guide-creation queue and `result`
   the result queue. Each mapping has batch size 1, because no handler reports partial batch
-  failures. The queues keep their dead-letter queues (3 receives).
+  failures. Only senders need queue URLs in their environment.
+- **Redelivery.** If an invocation fails, SQS makes the message available again after the
+  visibility timeout. [FoundationStack](foundation_stack.py) sets `maxReceiveCount` to 3
+  on each source queue. After three unsuccessful receives, SQS moves the message to that
+  queue's own dead-letter queue (DLQ). A normal return acknowledges the message, even if
+  the handler recorded a `FAILED` job.
 - **Timeouts.** `paint` 900 s, `bedrock` 900 s, `result` 60 s, all below the 1800 s queue
   visibility timeout of `FoundationStack`. Memory is the 256 MB default of `PythonLambda` for all
   three, and `paint` keeps the default 512 MB ephemeral storage.

@@ -16,13 +16,13 @@ Frontend (S3 static hosting, Cognito login)
   ├─ PUT  /jobs                   → upload-confirmation   verifies the image, creates the job (UPLOADED)
   ├─ WebSocket $connect           → open_connection       validates Cognito JWT, stores connectionId
   └─ POST /jobs/{jobId}/instruction → start_job           UPLOADED → IN_PROGRESS, sends SQS message
-                                         │
+                                         │  paint queue
                                          ▼
                                        paint              OpenAI paints the reference image → PAINTED
-                                         │  SQS (+ "image ready" message straight to result)
+                                         │  guide-creation queue (+ "image ready" message to the result queue)
                                          ▼
                                        bedrock            Bedrock extracts the colour list → COMPLETED
-                                         │  SQS
+                                         │  result queue
                                          ▼
                                        result             PAINTED: pushes the painted image (first push)
                                                           COMPLETED: matches Vallejo paints, presigned URLs,
@@ -49,7 +49,8 @@ image as soon as paint finishes, then the colour list when it is ready. Diagrams
 | `backend/bedrock/` | SQS-triggered; asks Bedrock for the colour list of the painted image and writes `result.json` | [README](backend/bedrock/README.md) |
 | `backend/result/` | SQS-triggered; enriches the result with Vallejo paints and delivers it over WebSocket | [README](backend/result/README.md) |
 | `docs/` | Architecture diagram, IAM roles/permissions, prompts | — |
-| `.github/workflows/` | Per-module deploy workflows and the PR unit-test workflow | — |
+| `infra/` | Python CDK stacks, Lambda packaging and static assets | [README](infra/README.md) |
+| `.github/workflows/` | PR checks and a single CDK deployment workflow | [CI/CD](#cicd) |
 
 Each backend module is self-contained: its own `handler.py`, `requirements.txt`, `tests/`
 and `README.md` (environment variables, request/response shapes, error handling).
@@ -57,7 +58,7 @@ Read the module README before changing a module.
 
 ## Prerequisites
 
-- Python 3.12 (backend; used by CI)
+- Python 3.12 for backend tests, Lambda packaging and the Lambda runtime
 - Node.js 24 and npm (frontend; the frontend README names the older lines that also work)
 - AWS account with the serverless resources. The jobs table, the S3 buckets, the SQS queues, all
   Lambda functions, the HTTP and WebSocket APIs, the CloudFront distribution and the alarms are

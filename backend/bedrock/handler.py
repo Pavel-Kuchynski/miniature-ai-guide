@@ -32,10 +32,8 @@ logger = configure_logger(__name__)
 PROMPT_KEY = "prompts/miniature-photo-to-rgb-prompt.md"
 DEFAULT_BEDROCK_MODEL_ID = "global.anthropic.claude-sonnet-4-6"
 DEFAULT_BEDROCK_MAX_TOKENS = 4096
-# Budget: one Bedrock call takes at most BEDROCK_MAX_ATTEMPTS x read timeout (2 x 300 = 600 s
-# by default), plus S3, SQS, DynamoDB and retry backoff. The Lambda timeout, set outside this
-# repo, must sit above that with a margin (660 s or more) and at most the 900 s Lambda maximum,
-# so the read timeout must stay below about 420 s. Raising it raises this worst case.
+# Budget for two 300 s reads within the 900 s Lambda timeout in infra/pipeline_stack.py.
+# Leave time for connections, retry backoff, S3, SQS and DynamoDB.
 # Vision replies are slow, so the read timeout is well above botocore's 60 s default.
 DEFAULT_BEDROCK_READ_TIMEOUT_SECONDS = 300
 # Total Converse attempts per call, initial request included. Retries are pinned because
@@ -78,8 +76,7 @@ def _get_bedrock_client(read_timeout_seconds: int) -> Any:
 
     Returns:
         A boto3 `bedrock-runtime` client configured with `read_timeout_seconds`.
-        Retries are pinned to `BEDROCK_MAX_ATTEMPTS` total attempts so the worst case
-        stays inside the Lambda timeout budget.
+        Retries are pinned to `BEDROCK_MAX_ATTEMPTS` total attempts, including the first call.
     """
     return boto3.client(
         "bedrock-runtime",
@@ -578,7 +575,8 @@ def lambda_handler(event: dict[str, Any], context: Any) -> None:
 
     Raises:
         ValueError: If the jobId is missing or invalid, the job item does not exist, or the
-            job is neither PAINTED nor COMPLETED. These go to the DLQ.
+            job is neither PAINTED nor COMPLETED. Repeated failures exhaust the
+            guide-creation queue's receive limit and SQS moves the message to its DLQ.
         botocore.exceptions.ClientError: Propagated from the status read, the `result.json`
             check, the notification or the COMPLETED write. SQS retries these.
         botocore.exceptions.BotoCoreError: Propagated from the notification (SQS retries).

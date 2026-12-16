@@ -1,7 +1,7 @@
 # Result Lambda
 
 AWS Lambda that delivers the job result to the client in two steps. Triggered by an SQS
-message (`RESULT_QUEUE_URL`) sent by the paint Lambda when the painted image is ready
+message on the result queue sent by the paint Lambda when the painted image is ready
 (`PAINTED`), by the bedrock Lambda on completion (`COMPLETED`), and by the paint or bedrock
 Lambda on failure. Looks up the job's WebSocket `connectionId` in DynamoDB. For `PAINTED` it
 pushes a presigned URL of the painted image only, so the client can show the image while the
@@ -24,6 +24,9 @@ and so is the parsed Vallejo palette (`_load_vallejo_palette`). Tests reset them
 `.cache_clear()`.
 
 ## Environment variables
+
+[PipelineStack](../../infra/pipeline_stack.py) subscribes this Lambda to the result queue.
+Only the senders (paint and Bedrock) need `RESULT_QUEUE_URL`.
 
 | Variable | Description |
 |---|---|
@@ -109,10 +112,13 @@ missing. This is the reason for the `ListResultsPrefix` statement.
 
 ## `lambda_handler(event, context) -> None`
 
+Each invocation processes one message. If the handler raises, SQS retries the message.
+After three unsuccessful receives, [SQS moves it to the result queue's DLQ](../../infra/README.md#pipeline-stack).
+
 1. `parse_message(event)` returns a `ResultMessage` (`job_id`, `status`, optional
    `failure_message`) from `Records[0].body`, or `None` for any malformed shape. `status`
    must be a `JobStatus` value (`PAINTED`, `COMPLETED` or `FAILED`); any other value, such as
-   `IN_PROGRESS`, is rejected the same way. `None` → `ValueError` (message goes to the DLQ).
+   `IN_PROGRESS`, is rejected the same way. The handler raises `ValueError` for `None`.
 2. `get_connection_id(job_id)` reads `connectionId` from the jobs table with a strongly
    consistent read (`ConsistentRead=True`), so a connection written just before the result
    is not missed on a lagging replica. Unknown job (`JobNotFoundError`) → `ValueError`. No
@@ -120,7 +126,7 @@ missing. This is the reason for the `ListResultsPrefix` statement.
 3. For `PAINTED`, `generate_image_url(job_id)` creates a presigned GET URL (1 hour) for
    `image_0.png` only (returned as `imageUrl`). `result.json` and `result_vallejo.json` are
    neither read nor written, because the colours do not exist yet. A presign error is logged
-   at stage `presign` and re-raised (SQS retry / DLQ). Continue with step 7.
+   at stage `presign` and re-raised. Continue with step 7.
 4. For `COMPLETED`, `store_vallejo_result(job_id)` reads `result.json`, runs
    `find_vallejo_colors` and writes `result_vallejo.json` next to it (the original is kept).
    Three kinds of data failure cannot be fixed by a retry, so the client is sent
@@ -129,8 +135,8 @@ missing. This is the reason for the `ListResultsPrefix` statement.
    - `result.json` is missing (`NoSuchKey`). The bedrock Lambda stores it before it marks a
      job `COMPLETED`, so a missing file means bad data, not a timing issue.
    - `result.json` is not valid JSON, or the palette or colour data is invalid (`ValueError`).
-   Other S3 errors (for example throttling or `403`) are transient and re-raised (SQS retry /
-   DLQ).
+
+   Other S3 errors (for example throttling or `403`) are re-raised for retry.
 5. For `COMPLETED`, `generate_result_urls(job_id)` creates presigned GET URLs (1 hour) for
    `result_vallejo.json` (returned as `resultUrl`) and `image_0.png` (`imageUrl`).
 6. For `FAILED`, the optional failure `message` from the queue body is added to
@@ -180,7 +186,7 @@ A missing `detail` is treated the same way.
 
 ## Messages
 
-**Input** (`RESULT_QUEUE_URL`). `status` must be `PAINTED`, `COMPLETED` or `FAILED`. The
+**Input** (result queue). `status` must be `PAINTED`, `COMPLETED` or `FAILED`. The
 paint Lambda sends `PAINTED` once the painted image is stored and the guide-creation message
 is sent; the bedrock Lambda sends `COMPLETED` once the colour list is stored. The queue is a
 standard queue, so `PAINTED` can arrive twice or after `COMPLETED`; the client must tolerate
