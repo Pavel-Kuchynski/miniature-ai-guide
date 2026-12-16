@@ -68,6 +68,9 @@ Read the module README before changing a module.
 
 ### Backend Lambdas
 
+Define all new infrastructure in CDK under `infra/`. Follow the [new Lambda checklist](CLAUDE.md#new-lambda-checklist)
+to add a function, connect its trigger and verify that CI builds it.
+
 Run from `backend/<module>/`:
 
 ```bash

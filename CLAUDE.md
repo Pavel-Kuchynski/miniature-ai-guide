@@ -51,7 +51,60 @@ Frontend (S3 static hosting, Cognito login)
   - `event_parser.py` — event-parsing and sanitizing helpers.
   - `tests/` — unittest suites, mock `boto3` S3 client.
   - `requirements.txt` — Lambda dependencies (`boto3`, `boto3-stubs[s3]`).
-- Each backend module is expected to be self-contained (its own `requirements.txt`, `tests/`, `README.md`; `requirements-dev.txt` for test tools) rather than sharing a monorepo-wide dependency file — follow this pattern when adding new Lambda functions.
+
+## CDK-first rule
+
+Define all new infrastructure in the Python CDK app under `infra/`. Never create resources in the AWS console.
+This applies to architecture plans, DevOps work and implementation, including triggers, permissions and alarms.
+The existing [account setup](infra/README.md#account-side-setup) is a prerequisite for deploying CDK.
+
+Store environment-specific settings in GitHub Actions repository variables. Use only variable names and
+placeholders in code, documentation and issues. Keep credentials in GitHub Actions secrets and runtime
+secrets in AWS Secrets Manager. Pass only the secret name to the Lambda.
+
+### New Lambda checklist
+
+- [ ] **Create the module.** In `backend/<module>/`, implement `lambda_handler(event, context)` in
+  `handler.py`. Put runtime dependencies in `requirements.txt` (required even if empty) and pytest
+  and other test tools in `requirements-dev.txt`. CDK packages this directory for Python 3.12.
+- [ ] **Test the handler.** Cover success, invalid input and downstream failures in `tests/` with fake
+  configuration and mocked AWS calls. From the module directory run
+  `python -m pip install -r requirements.txt -r requirements-dev.txt` then `python -m pytest tests/ -v`.
+- [ ] **Register the function and trigger.** Instantiate [PythonLambda](infra/constructs/python_lambda.py)
+  in the owning stack with a unique ID. For an HTTP module named `preview`, add this line in
+  [ApiStack.__init__](infra/api_stack.py) before `self._create_api(...)`.
+
+  ```python
+  self.preview = PythonLambda(self, "Preview", source_dir=BACKEND_DIR / "preview")
+  ```
+
+  - **HTTP** — Add `("/preview", apigatewayv2.HttpMethod.POST, self.preview),` to the `routes` list
+    in `_create_api` to reuse the JWT authorizer. Check CORS if adding a method or header.
+  - **WebSocket** — Wire `.function` to a route with `WebSocketLambdaIntegration` in
+    [websocket_api_stack.py](infra/websocket_api_stack.py).
+  - **SQS** — Call `_add_queue_trigger` in [pipeline_stack.py](infra/pipeline_stack.py), check the queue
+    visibility timeout against `timeout_seconds` and register the function and DLQ with `MonitoringStack`
+    in `infra/app.py`.
+- [ ] **Wire resources and settings.** Define new shared resources in `infra/foundation_stack.py`
+  and pass them through `infra/app.py`. Supply resource references in `PythonLambda(environment=...)`
+  and grant only the required actions on the relevant resources via `.role.add_to_policy(...)`.
+  Read required settings with `os.environ["NAME"]` in the handler.
+- [ ] **Configure deployment.** Validate any new external settings in `infra/stage_config.py` and
+  pass them through the app.
+  Update `.github/workflows/infra_ci.yml` and `deploy.yml` with placeholders for tests and synth
+  and GitHub variables for diff and both deploy phases. Add the names to `infra/README.md`.
+  If creating a stack, register it in `infra/app.py` and the backend stack list in `deploy.yml`.
+- [ ] **Verify CDK and CI.** Add `backend/<module>/**` to the pull request paths in
+  `.github/workflows/infra_ci.yml`. The unit test and deploy workflows discover `tests/` automatically.
+  In `infra/tests/test_*_stack.py`, check the function, trigger, environment and IAM permissions
+  and update resource counts. From the root run `python -m pip install -r infra/requirements-dev.txt`,
+  `python -m pytest infra/tests` and `ruff check backend infra`. Confirm Infra CI packages the module
+  during `cdk synth`. Use the existing CDK deploy workflow for rollout.
+- [ ] **Document the contract.** Write `backend/<module>/README.md` with the trigger, example input,
+  output or side effects, failure behaviour, variable names and test commands. Update the root README,
+  this repository map and the affected stack description in `infra/README.md`. In the separate
+  [GitHub wiki](https://github.com/Pavel-Kuchynski/miniature-ai-guide/wiki/Lambdas), add or update
+  `Lambda---<Name>.md`, link it from `Lambdas.md` with `[[Lambda - <Name>]]` and update affected contracts.
 
 ## Development commands
 
@@ -60,7 +113,7 @@ Frontend (S3 static hosting, Cognito login)
 
 Test framework depends on the module. Newer modules (`upload-confirmation`, `start_job`, `paint`, `bedrock`, `result`) use `pytest` (with `moto` where AWS is faked);
 older ones (`lambda_upload`, `open_connection`, `close_connection`) use `unittest`. Use the command in the module's `README.md`.
-New modules use `pytest` (see the `python-unit-testing` skill).
+New modules use `pytest` (see the [new Lambda checklist](#new-lambda-checklist)).
 
 ```bash
 # Install dependencies (add requirements-dev.txt for pytest-based modules)
