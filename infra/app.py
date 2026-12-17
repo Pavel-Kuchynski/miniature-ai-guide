@@ -16,8 +16,8 @@ from websocket_api_stack import WebSocketApiStack
 
 __all__ = ["build_app"]
 
-# Set to "1" to run the cdk-nag AwsSolutions checks during synth. Off by
-# default: the findings are a report, not a gate (see infra_ci.yml).
+# Set to "1" for AwsSolutions policy validation. Infra CI runs this
+# separately from the required synth because findings can fail the CLI.
 CDK_NAG_VARIABLE = "CDK_NAG"
 
 # The folder `npm run build` writes; it must exist at synth time.
@@ -125,14 +125,13 @@ def build_app(
 
 
 def _add_cdk_nag(app: cdk.App) -> None:
-    """Add the cdk-nag AwsSolutions checks to every stack of `app`.
+    """Register the AwsSolutions validation plugin for the app's stacks.
 
-    The import is local so a normal synth, deploy or test run does not
-    need the package.
+    Import locally so ordinary synth and deploy use runtime dependencies.
     """
     from cdk_nag import AwsSolutionsChecks
 
-    cdk.Aspects.of(app).add(AwsSolutionsChecks(verbose=True))
+    cdk.Validations.of(app).add_plugins(AwsSolutionsChecks(app, verbose=True))
 
 
 if __name__ == "__main__":
