@@ -166,8 +166,9 @@ jobs:
         run: cdk synth
 
       - name: Report cdk-nag findings (non-blocking)
-        # CDK_NAG=1 adds the AwsSolutions checks. Findings are printed in the
-        # log and never fail the job; the template is the same as above.
+        # CDK prints the AwsSolutions findings and writes validation-report.json
+        # to the separate assembly. Keep this step non-blocking for findings
+        # and report execution errors after the required synth above.
         continue-on-error: true
         working-directory: infra
         env:

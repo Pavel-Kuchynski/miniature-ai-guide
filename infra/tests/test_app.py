@@ -1,6 +1,11 @@
+import base64
+import gzip
+import json
+from pathlib import Path
+
 import aws_cdk as cdk
-import cdk_nag
 import pytest
+from aws_cdk import aws_s3
 
 from app import build_app
 
@@ -8,6 +13,13 @@ FAKE_ACCOUNT = "123456789012"
 FAKE_REGION = "eu-west-1"
 # The empty list skips bundling, so no test runs pip.
 DEV_CONTEXT = {"stage": "dev", "aws:cdk:bundling-stacks": []}
+NAG_CONTEXT = {
+    **DEV_CONTEXT,
+    # Keep the assembly available for assertions when a finding is reported.
+    "@aws-cdk/core:failSynthOnValidationErrors": False,
+    "aws:cdk:version-reporting": True,
+}
+NAG_ANALYTICS_ENTRY = "0.0.0!policyValidation.AwsSolutions"
 
 
 @pytest.fixture
@@ -20,6 +32,7 @@ def dist_path(tmp_path):
 
 @pytest.fixture(autouse=True)
 def fake_environment(monkeypatch):
+    monkeypatch.delenv("CDK_NAG", raising=False)
     monkeypatch.setenv("AWS_ACCOUNT_ID", FAKE_ACCOUNT)
     monkeypatch.setenv("AWS_REGION", FAKE_REGION)
     monkeypatch.setenv("FRONTEND_ORIGIN", "https://example.cloudfront.net")
@@ -281,56 +294,85 @@ def test_build_app_raises_when_stage_is_not_set(dist_path):
         build_app({}, dist_path)
 
 
-# Of the tests below, only the "switch is one" test failed before the
-# switch existed. The "unset", "not one" and "template unchanged" tests
-# passed at once: they guard against an always-on aspect, which the
-# first version of the code never had.
-def _nag_aspects(app):
+def _aws_solutions_reports(assembly_dir):
+    report_path = Path(assembly_dir) / "validation-report.json"
+    if not report_path.exists():
+        return []
+    report = json.loads(report_path.read_text(encoding="utf-8"))
     return [
-        aspect
-        for aspect in cdk.Aspects.of(app).all
-        if isinstance(aspect, cdk_nag.AwsSolutionsChecks)
+        plugin for plugin in report["pluginReports"]
+        if plugin["pluginName"] == "AwsSolutions"
     ]
 
 
-def test_build_app_applies_no_cdk_nag_aspect_when_the_switch_is_unset(
-    dist_path, monkeypatch
+@pytest.mark.parametrize("switch", [None, "0", "true"])
+def test_build_app_skips_cdk_nag_without_exact_opt_in(
+    dist_path, monkeypatch, switch,
 ):
-    monkeypatch.delenv("CDK_NAG", raising=False)
+    if switch is not None:
+        monkeypatch.setenv("CDK_NAG", switch)
 
-    app = build_app(DEV_CONTEXT, dist_path)
+    assembly = build_app(NAG_CONTEXT, dist_path).synth()
 
-    assert _nag_aspects(app) == []
-
-
-def test_build_app_applies_no_cdk_nag_aspect_when_the_switch_is_not_one(
-    dist_path, monkeypatch
-):
-    monkeypatch.setenv("CDK_NAG", "0")
-
-    app = build_app(DEV_CONTEXT, dist_path)
-
-    assert _nag_aspects(app) == []
+    assert _aws_solutions_reports(assembly.directory) == []
 
 
-def test_build_app_applies_the_cdk_nag_aspect_when_the_switch_is_one(
-    dist_path, monkeypatch
+def test_build_app_reports_a_cdk_nag_finding_when_the_switch_is_one(
+    dist_path, monkeypatch,
 ):
     monkeypatch.setenv("CDK_NAG", "1")
+    app = build_app(NAG_CONTEXT, dist_path)
+    probe_stack = cdk.Stack(app, "NagProbe")
+    aws_s3.Bucket(
+        probe_stack,
+        "BucketWithoutAccessLogging",
+        block_public_access=aws_s3.BlockPublicAccess.BLOCK_ALL,
+        enforce_ssl=True,
+    )
 
-    app = build_app(DEV_CONTEXT, dist_path)
+    assembly = app.synth()
 
-    assert len(_nag_aspects(app)) == 1
+    [plugin] = _aws_solutions_reports(assembly.directory)
+    assert plugin["conclusion"] == "failure"
+    assert any(
+        violation["ruleName"] == "AwsSolutions-S1"
+        and violation["severity"] == "error"
+        and any(
+            resource["constructPath"].lstrip("/")
+            == "NagProbe/BucketWithoutAccessLogging/Resource"
+            for resource in violation["violatingConstructs"]
+        )
+        for violation in plugin["violations"]
+    )
 
 
-def test_cdk_nag_switch_does_not_change_the_template(
-    dist_path, monkeypatch
+def _pop_cdk_analytics(template):
+    analytics = template["Resources"]["CDKMetadata"]["Properties"].pop(
+        "Analytics",
+    )
+    version, encoding, payload = analytics.split(":")
+    assert (version, encoding) == ("v2", "deflate64")
+    return gzip.decompress(base64.b64decode(payload)).decode().split(",")
+
+
+def test_cdk_nag_changes_only_the_template_analytics_entry(
+    dist_path, monkeypatch,
 ):
-    monkeypatch.delenv("CDK_NAG", raising=False)
-    plain = build_app(DEV_CONTEXT, dist_path).synth()
+    plain = build_app(NAG_CONTEXT, dist_path).synth()
     monkeypatch.setenv("CDK_NAG", "1")
-    checked = build_app(DEV_CONTEXT, dist_path).synth()
+    checked = build_app(NAG_CONTEXT, dist_path).synth()
 
+    assert {stack.stack_name for stack in plain.stacks} == {
+        stack.stack_name for stack in checked.stacks
+    }
     for stack in plain.stacks:
-        other = checked.get_stack_by_name(stack.stack_name)
-        assert other.template == stack.template
+        plain_template = stack.template
+        checked_template = checked.get_stack_by_name(stack.stack_name).template
+        plain_entries = _pop_cdk_analytics(plain_template)
+        checked_entries = _pop_cdk_analytics(checked_template)
+
+        assert NAG_ANALYTICS_ENTRY not in plain_entries
+        assert checked_entries.count(NAG_ANALYTICS_ENTRY) == 1
+        checked_entries.remove(NAG_ANALYTICS_ENTRY)
+        assert checked_entries == plain_entries
+        assert checked_template == plain_template

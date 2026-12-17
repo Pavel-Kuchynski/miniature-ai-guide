@@ -37,7 +37,7 @@ Each class lives in its own module.
 | `assets/` | The seed files of the static bucket: `prompts/paint_images_prompt.txt`, `prompts/miniature-photo-to-rgb-prompt.md` and `vallejo/vallejo_colors.csv`. Copied byte for byte, see "Seed of the static bucket" |
 | `cdk.json` | `"app": "python app.py"`, the context value `"stage": "dev"` and the default feature flags written by `cdk init` |
 | `requirements.txt` | Exact pins of `aws-cdk-lib` and `constructs` |
-| `requirements-dev.txt` | `-r requirements.txt`, `pytest` and `cdk-nag` (exact pin; `cdk-nag` 3.x does not work with the pinned `aws-cdk-lib`, its aspect fails at synth) |
+| `requirements-dev.txt` | `-r requirements.txt`, `pytest` and `cdk-nag==3.1.0`. Reverify the CDK Nag validation plugin when changing the CDK library or CLI pin |
 | `pytest.ini` | `pythonpath = .` so `pytest infra/tests` works from the repository root |
 | `tests/` | `test_stage_config.py`; `test_foundation_stack.py` (assertions on the synthesised template: table, buckets, queues, distribution, outputs, names); `test_frontend_stack.py` (the deployment, its target and invalidation, a missing build folder); `test_python_lambda.py` (the construct and the bundling helper, with `subprocess.run` faked); `test_api_stack.py` (routes, authorizer, CORS, stage and its access logs, environment and role statements of the three functions); `test_websocket_api_stack.py` (routes, no authorizer, stage and its access logs, environment and role statements of the two functions); `test_pipeline_stack.py` (event sources, timeouts, environment, role statements, Bedrock ARNs, secret handling); `test_monitoring_stack.py` (the ten alarms, their names, dimensions and thresholds, no actions); `test_app.py` |
 
@@ -410,13 +410,82 @@ takes longer than the tests. It needs no Docker. The output goes to `infra/cdk.o
 git-ignored. Do not run `cdk bootstrap`, `cdk deploy` or `cdk diff`
 against the shared account without the approval step described below.
 
-**cdk-nag report (optional).** `CDK_NAG=1` adds the cdk-nag `AwsSolutionsChecks` to the app
-(`build_app`), so `cdk synth` prints its findings as warnings and errors. Without the variable (or
-with any other value) no aspect is added and synth, tests and deploy behave as before; the
-template is the same either way. The checks need `pip install -r infra/requirements-dev.txt`. There
-are no suppressions, so the report lists every finding, and a synth with the switch on exits with
-an error while findings of level error exist. CI runs it in a separate, non-blocking step, see
-"CI: `infra_ci.yml`".
+### Run the optional CDK Nag report
+
+With exact `CDK_NAG=1`, `build_app()` imports `cdk_nag` and registers the app-level
+`AwsSolutionsChecks` validation plugin. The unset variable and all other values skip registration.
+CDK Nag 3.1.0 was verified with `aws-cdk-lib` 2.278.0 and CLI 2.1149.0. Ordinary synth with runtime
+requirements matches the pre-migration templates. The opt-in templates add only
+`0.0.0!policyValidation.AwsSolutions` to the decoded `Resources.CDKMetadata.Properties.Analytics`
+field of each stack. [CDK Nag 3.1.0 migration guide](https://github.com/cdklabs/cdk-nag/blob/v3.1.0/MIGRATION.md)
+
+Use a scratch checkout of a revision that includes the CDK Nag 3.1.0 migration. The placeholder
+build writes `frontend/dist`, which local deployment packages from its checkout. Run the following
+from the scratch checkout's root in a shell without AWS credentials, using the pinned CLI and a
+virtual environment as described in the synth instructions above.
+
+```bash
+python -m pip install -r infra/requirements-dev.txt
+(
+  cd frontend
+  npm ci
+  VITE_API_BASE_URL=https://api.example.com \
+  VITE_WS_BASE_URL=wss://ws.example.com \
+  VITE_COGNITO_USER_POOL_ID=eu-west-1_Placeholder \
+  VITE_COGNITO_CLIENT_ID=placeholderclientid \
+  VITE_COGNITO_HOSTED_UI_DOMAIN=placeholder.auth.eu-west-1.amazoncognito.com \
+  VITE_FRONTEND_REDIRECT_URLS=https://example.cloudfront.net/ npm run build
+)
+cd infra
+export AWS_ACCOUNT_ID=123456789012 AWS_REGION=eu-west-1
+export FRONTEND_ORIGIN=https://example.cloudfront.net
+export COGNITO_USER_POOL_ID=eu-west-1_Placeholder COGNITO_CLIENT_ID=placeholderclientid
+export OPENAI_SECRET_NAME=placeholder-secret-name
+nag_out=$(mktemp -d)
+if CDK_NAG=1 cdk synth --quiet --no-lookups --output "$nag_out"; then
+  nag_status=0
+else
+  nag_status=$?
+fi
+printf 'CDK exit %s. Report directory %s\n' "$nag_status" "$nag_out"
+```
+
+The pinned CLI prints findings and exits 1 for this baseline. The output directory still contains
+the six stack templates, `manifest.json` and `validation-report.json`. In the JSON, the
+`pluginReports` entry named `AwsSolutions` has conclusion `failure` and a `violations` list with
+rule names, severities and construct paths. Check the log as well as the assembly. A synth error
+can also exit 1 and leave no usable assembly or report. A plugin execution error can appear in
+the report as `metadata.error` instead of rule violations.
+
+#### Findings from the placeholder synth
+
+The 2.38.2 and 3.1.0 runs produced the same 54 findings across ten rules (52 errors and two
+warnings). Ten IAM5 entries render cross-stack references differently in the new report.
+Resolving those references yields the same resources and no findings were added or removed.
+Paths below omit the `miniature-ai-dev-` stack prefix. Each `BucketDeployment helper` is the
+`Custom::CDKBucketDeployment8693BB64968944B69AAFB0CC9EB8756C` construct in the indicated stack.
+
+| Rule and severity | Paths and count | Disposition |
+|---|---|---|
+| APIG4 · error | `websocket-api/WebSocketApi/$connect-Route/Resource`, `websocket-api/WebSocketApi/$disconnect-Route/Resource` (2) | Eligible for a route-level `AwsSolutions-APIG4` acknowledgment on each route. The connect Lambda validates the Cognito JWT and enforces job ownership before storing the connection. The disconnect Lambda handles API Gateway cleanup and only clears the matching connection. |
+| CFR1 · warning | `foundation/FrontendDistribution/Resource` (1) | Defer until the frontend has documented audience and geographic access requirements that justify allowlisting, blocklisting or unrestricted delivery. |
+| CFR2 · warning | `foundation/FrontendDistribution/Resource` (1) | Defer pending viewer-traffic and abuse data, a WAF rule and logging plan, and approval of its ongoing cost. |
+| CFR3 · error | `foundation/FrontendDistribution/Resource` (1) | Fix by enabling distribution access logging. Define the destination, access policy and retention for viewer-request records. |
+| CFR4 · error | `foundation/FrontendDistribution/Resource` (1) | Fix the viewer TLS policy. Confirm the domain, certificate and client support needed to move from the default CloudFront certificate to an explicit modern minimum. |
+| IAM4 · error | `foundation` and `frontend` `BucketDeployment helper/ServiceRole/Resource` (2) | Defer until the generated role can be compared to a custom role with the log-write permissions the helper needs. Verify log creation and a full deployment with the custom role before replacing the managed execution policy. |
+| IAM5 · error | `foundation` and `frontend` `BucketDeployment helper/ServiceRole/DefaultPolicy/Resource` (15) | Fix the frontend helper's unscoped CloudFront invalidation statement by checking support for the single distribution ARN. For the other 14 findings, review helper operations on the bootstrap asset bucket and each destination. Obtain the operations used by asset reads, uploads, cleanup and rollback before narrowing the action patterns or acknowledging individual bucket-object suffixes. |
+| IAM5 · error | `api/LambdaUpload/Role/DefaultPolicy/Resource` and `pipeline/Paint/Role/DefaultPolicy/Resource` (`uploads/` on both), `pipeline/{Paint,Bedrock,Result}/Role/DefaultPolicy/Resource` (`painted_images/` on each) (5) | Eligible for individual `AwsSolutions-IAM5[Resource::…]` acknowledgments for these bucket and prefix combinations. Upload folders and output keys include job IDs assigned at runtime. Keep the acknowledgments limited to the specific resources listed in the report. |
+| IAM5 · error | `pipeline/{Paint,Bedrock}/Role/DefaultPolicy/Resource` (`prompts/` on both), `pipeline/Result/Role/DefaultPolicy/Resource` (`vallejo/`) (3) | Fix by scoping the object grants to the three keys the handlers read. Paint and Bedrock each use a fixed prompt path. Result reads `vallejo/vallejo_colors.csv`. |
+| IAM5 · error | `pipeline/Paint/Role/DefaultPolicy/Resource` (1 Secrets Manager finding) | Follow up by narrowing `secretsmanager:GetSecretValue` to the complete secret ARN or matching its six generated suffix characters with `-??????`. The current `-*` also covers other secrets whose names begin with the configured name and a hyphen. Reassess the finding after narrowing the grant. [AWS Secrets Manager wildcard guidance](https://docs.aws.amazon.com/secretsmanager/latest/userguide/auth-and-access_iam-policies.html#auth-and-access_examples_wildcards) |
+| IAM5 · error | `pipeline/Result/Role/DefaultPolicy/Resource` (1 API Gateway finding) | Eligible for an acknowledgment of the exact `POST/@connections/*` finding on this policy. Result delivery uses connection IDs assigned at runtime. The grant is already limited to the configured WebSocket API, stage and POST operation. |
+| IAM5 · error | `pipeline/Bedrock/Role/DefaultPolicy/Resource` (1 Bedrock finding) | Defer the model region wildcard decision until the inference profile's supported routing destinations are inventoried. Then test explicit regional model ARNs against the profile. |
+| L1 · error | `api/{LambdaUpload,StartJob,UploadConfirmation}/Function/Resource`, `pipeline/{Paint,Bedrock,Result}/Function/Resource`, `websocket-api/{OpenConnection,CloseConnection}/Function/Resource` (8) | Defer until Lambda runtime support and dependency packaging compatibility are checked for the target runtime. Bundle and exercise all eight handlers before changing the shared Python runtime. |
+| L1 · error | `foundation` and `frontend` `BucketDeployment helper/Resource` (2) | Defer until the pinned CDK's generated helper runtime is compared with a supported newer helper release, including asset upload and invalidation compatibility. |
+| S1 · error | `foundation/{FrontendBucket,PaintBucket,StaticBucket,UploadsBucket}/Resource` (4) | Fix by configuring server access logging for all four buckets. Define the log destination, delivery permissions and retention before enabling it. |
+| SQS4 · error | `foundation/{GuideCreationQueue,GuideCreationQueueDlq,PaintQueue,PaintQueueDlq,ResultQueue,ResultQueueDlq}/Resource` (6) | Fix by enforcing TLS on the work queues and dead-letter queues. Verify producer, event-source and redrive behavior with the resulting queue policies. |
+
+The report currently includes all findings. Before proposing an acknowledgment, use the exact
+rule or granular finding ID from the report and scope it to the affected construct.
 
 ### Deploy locally against the shared account
 
@@ -479,11 +548,18 @@ frontend (`frontend/**`, because `FrontendStack` deploys its build) or the workf
 
 | Job | What it does |
 |---|---|
-| `test-and-synth` | No AWS access and no OIDC token. Python 3.12, Node 24, installs `infra/requirements.txt` and `infra/requirements-dev.txt`, installs the pinned CLI, builds the frontend (`npm ci`, `npm run build` in `frontend/`, placeholder `VITE_*` values), runs `pytest infra/tests` from the repository root and `cdk synth` in `infra/`, then a second `cdk synth` with `CDK_NAG=1` in a step with `continue-on-error: true` that prints the cdk-nag findings in the log (a report, never a gate; it writes to a temporary output folder). All of them use dummy account, region, frontend origin and Cognito values and no repository variables. `cdk synth` runs the real pip bundling of the eight Lambda assets |
+| `test-and-synth` | No AWS access or OIDC token. Python 3.12, Node 24, installs `infra/requirements.txt` and `infra/requirements-dev.txt` and the pinned CLI, builds the frontend with placeholder `VITE_*` values, runs `pytest infra/tests` from the repository root and then runs the required `cdk synth` in `infra/`. A separate step runs `cdk synth` with `CDK_NAG=1` afterward. Both synths use placeholders, including the secret name, and run real pip bundling for all eight Lambda assets |
 | `diff` | Runs after `test-and-synth`. Builds the frontend the same way (the diff also synthesises, and synth fails without `frontend/dist`), assumes the read-only role through OIDC and runs `cdk diff`, which bundles the assets the same way (it needs `pip` and network access on the runner) |
 
 The CI build uses placeholder `VITE_*` values and is never deployed. The build that is deployed is
 made by the developer with the real values, see "Frontend hosting and deploy".
+
+The CDK Nag step prints findings in the job log and writes the assembly and
+`validation-report.json` to `${RUNNER_TEMP}/cdk-nag.out`. `continue-on-error: true` keeps both
+validation findings and report execution errors non-blocking. Reconsider gating after the baseline
+findings are fixed or explicitly acknowledged and CI can distinguish a successful report with
+findings from an execution failure. Verify clean, findings and execution-error runs before
+changing the step's failure policy.
 
 The first step of the `diff` job decides whether the later steps run, and prints a distinct notice
 when it skips them. The job is green in these three skip cases:
