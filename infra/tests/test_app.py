@@ -143,7 +143,22 @@ def _lambda_functions(assembly):
     ]
 
 
-def test_build_app_has_one_lambda_log_group_and_two_access_log_groups(
+def test_build_app_has_no_log_group_that_keeps_logs_for_731_days(dist_path):
+    assembly = build_app(DEV_CONTEXT, dist_path).synth()
+
+    long_retention = {
+        stack.stack_name: logical_id
+        for stack in assembly.stacks
+        for logical_id, resource in _resources(
+            stack, "AWS::Logs::LogGroup"
+        ).items()
+        if resource["Properties"].get("RetentionInDays") == 731
+    }
+
+    assert long_retention == {}
+
+
+def test_build_app_has_helper_log_groups_in_foundation_and_frontend_stacks(
     dist_path,
 ):
     assembly = build_app(DEV_CONTEXT, dist_path).synth()
@@ -154,9 +169,9 @@ def test_build_app_has_one_lambda_log_group_and_two_access_log_groups(
     }
 
     assert counts == {
-        "miniature-ai-dev-foundation": 1,
+        "miniature-ai-dev-foundation": 2,
         "miniature-ai-dev-api": 1,
-        "miniature-ai-dev-frontend": 0,
+        "miniature-ai-dev-frontend": 1,
         "miniature-ai-dev-websocket-api": 1,
         "miniature-ai-dev-pipeline": 0,
         "miniature-ai-dev-monitoring": 0,
@@ -168,7 +183,11 @@ def test_build_app_points_all_eight_functions_at_the_shared_log_group(
 ):
     assembly = build_app(DEV_CONTEXT, dist_path).synth()
     foundation = assembly.get_stack_by_name("miniature-ai-dev-foundation")
-    (group_id,) = _resources(foundation, "AWS::Logs::LogGroup")
+    (group_id,) = [
+        logical_id
+        for logical_id in _resources(foundation, "AWS::Logs::LogGroup")
+        if logical_id.startswith("LambdaLogGroup")
+    ]
     exports = [
         output["Export"]["Name"]
         for output in foundation.template["Outputs"].values()

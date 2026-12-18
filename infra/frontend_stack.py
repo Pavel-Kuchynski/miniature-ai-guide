@@ -4,6 +4,7 @@ from typing import Any
 
 import aws_cdk as cdk
 from aws_cdk import aws_cloudfront as cloudfront
+from aws_cdk import aws_logs as logs
 from aws_cdk import aws_s3 as s3
 from aws_cdk import aws_s3_deployment as s3_deployment
 
@@ -58,7 +59,19 @@ class FrontendStack(cdk.Stack):
         distribution: cloudfront.IDistribution,
         frontend_dist_path: str,
     ) -> s3_deployment.BucketDeployment:
-        """Upload the build and invalidate every cached path."""
+        """Upload the build and invalidate every cached path.
+
+        The helper function gets its own log group. Without it CDK
+        leaves a managed group that keeps logs for 731 days. No name is
+        set and the group outlives the stack, like the shared Lambda
+        log group.
+        """
+        helper_log_group = logs.LogGroup(
+            self,
+            "FrontendDeploymentLogGroup",
+            retention=logs.RetentionDays.ONE_MONTH,
+            removal_policy=cdk.RemovalPolicy.RETAIN,
+        )
         return s3_deployment.BucketDeployment(
             self,
             "FrontendDeployment",
@@ -66,4 +79,5 @@ class FrontendStack(cdk.Stack):
             destination_bucket=frontend_bucket,
             distribution=distribution,
             distribution_paths=["/*"],
+            log_group=helper_log_group,
         )

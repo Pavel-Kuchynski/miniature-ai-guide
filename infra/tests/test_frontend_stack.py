@@ -84,6 +84,49 @@ def test_does_not_deploy_to_other_buckets(
     assert not _references(deployment["DestinationBucketName"], other_bucket)
 
 
+@pytest.fixture(scope="module")
+def frontend_template(
+    stacks: tuple[FoundationStack, FrontendStack],
+) -> Template:
+    return Template.from_stack(stacks[1])
+
+
+def test_creates_one_unnamed_retained_log_group_for_thirty_days(
+    frontend_template: Template,
+) -> None:
+    groups = frontend_template.find_resources("AWS::Logs::LogGroup")
+
+    assert len(groups) == 1
+    group = next(iter(groups.values()))
+    assert group["Properties"]["RetentionInDays"] == 30
+    assert "LogGroupName" not in group["Properties"]
+    assert group["DeletionPolicy"] == "Retain"
+    assert group["UpdateReplacePolicy"] == "Retain"
+
+
+def test_helper_function_logs_to_the_log_group(
+    frontend_template: Template,
+) -> None:
+    (group_id,) = frontend_template.find_resources("AWS::Logs::LogGroup")
+    functions = frontend_template.find_resources("AWS::Lambda::Function")
+
+    assert len(functions) == 1
+    function = next(iter(functions.values()))
+    assert function["Properties"]["LoggingConfig"]["LogGroup"] == {
+        "Ref": group_id
+    }
+
+
+def test_has_no_log_group_that_keeps_logs_for_731_days(
+    frontend_template: Template,
+) -> None:
+    groups = frontend_template.find_resources(
+        "AWS::Logs::LogGroup", {"Properties": {"RetentionInDays": 731}}
+    )
+
+    assert groups == {}
+
+
 def test_missing_dist_path_fails_synth(tmp_path: Path) -> None:
     with pytest.raises(Exception, match="Cannot find asset"):
         _build(tmp_path / "no-such-dist")
