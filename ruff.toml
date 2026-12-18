@@ -9,6 +9,7 @@ extend-exclude = ["infra/cdk.out"]
 # Lambda modules import their siblings as flat top-level names (`import handler`), so each module
 # directory is a source root; without this `I001` treats those imports as third party.
 src = [
+    "backend/_shared",
     "backend/bedrock",
     "backend/close_connection",
     "backend/lambda_upload",
