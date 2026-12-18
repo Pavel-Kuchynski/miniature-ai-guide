@@ -4,12 +4,11 @@ import pytest
 
 from app import build_app
 
-DEPLOY_WORKFLOW = (
-    Path(__file__).resolve().parents[2]
-    / ".github"
-    / "workflows"
-    / "deploy.yml"
-)
+WORKFLOWS = Path(__file__).resolve().parents[2] / ".github" / "workflows"
+DEPLOY_WORKFLOW = WORKFLOWS / "deploy.yml"
+INFRA_CI_WORKFLOW = WORKFLOWS / "infra_ci.yml"
+LOG_LEVEL_FROM_VARIABLE = "LOG_LEVEL: ${{ vars.LOG_LEVEL }}"
+LOG_LEVEL_PLACEHOLDER = "LOG_LEVEL: INFO"
 
 
 @pytest.fixture
@@ -35,3 +34,28 @@ def test_deploy_workflow_names_every_stack_of_the_app(stack_names):
     missing = [name for name in stack_names if name not in workflow]
 
     assert missing == []
+
+
+def test_deploy_workflow_passes_log_level_in_both_deploy_phases():
+    workflow = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
+
+    assert workflow.count(LOG_LEVEL_FROM_VARIABLE) == 2
+
+
+def test_deploy_workflow_test_job_sets_a_log_level_placeholder():
+    workflow = DEPLOY_WORKFLOW.read_text(encoding="utf-8")
+
+    assert workflow.count(LOG_LEVEL_PLACEHOLDER) == 1
+
+
+def test_infra_ci_path_filter_contains_the_shared_package():
+    workflow = INFRA_CI_WORKFLOW.read_text(encoding="utf-8")
+
+    assert '      - "backend/_shared/**"' in workflow.splitlines()
+
+
+def test_infra_ci_passes_log_level_to_tests_synth_nag_and_diff():
+    workflow = INFRA_CI_WORKFLOW.read_text(encoding="utf-8")
+
+    assert workflow.count(LOG_LEVEL_PLACEHOLDER) == 3
+    assert workflow.count(LOG_LEVEL_FROM_VARIABLE) == 1

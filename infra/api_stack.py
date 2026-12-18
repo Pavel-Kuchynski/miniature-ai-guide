@@ -9,6 +9,7 @@ from aws_cdk import aws_apigatewayv2_authorizers as authorizers
 from aws_cdk import aws_apigatewayv2_integrations as integrations
 from aws_cdk import aws_dynamodb as dynamodb
 from aws_cdk import aws_iam as iam
+from aws_cdk import aws_logs as logs
 from aws_cdk import aws_s3 as s3
 from aws_cdk import aws_sqs as sqs
 
@@ -47,6 +48,8 @@ class ApiStack(cdk.Stack):
         jobs_table: dynamodb.ITable,
         uploads_bucket: s3.IBucket,
         paint_queue: sqs.IQueue,
+        log_group: logs.ILogGroup,
+        log_level: str,
         **kwargs: Any,
     ) -> None:
         """Create the stack.
@@ -66,12 +69,17 @@ class ApiStack(cdk.Stack):
             jobs_table: The jobs table of the foundation stack.
             uploads_bucket: The uploads bucket of the foundation stack.
             paint_queue: The paint queue of the foundation stack.
+            log_group: The shared log group of the foundation stack
+                that all functions write to.
+            log_level: Value of `LOG_LEVEL` for every function.
             **kwargs: Passed on to `cdk.Stack`.
         """
         super().__init__(scope, construct_id, **kwargs)
         self._jobs_table = jobs_table
         self._uploads_bucket = uploads_bucket
         self._paint_queue = paint_queue
+        self._log_group = log_group
+        self._log_level = log_level
         self.lambda_upload = self._create_lambda_upload()
         self.upload_confirmation = self._create_upload_confirmation()
         self.start_job = self._create_start_job()
@@ -88,6 +96,8 @@ class ApiStack(cdk.Stack):
         function = PythonLambda(
             self,
             "LambdaUpload",
+            log_group=self._log_group,
+            log_level=self._log_level,
             source_dir=BACKEND_DIR / "lambda_upload",
             environment={
                 "UPLOAD_BUCKET_NAME": self._uploads_bucket.bucket_name
@@ -112,6 +122,8 @@ class ApiStack(cdk.Stack):
         function = PythonLambda(
             self,
             "UploadConfirmation",
+            log_group=self._log_group,
+            log_level=self._log_level,
             source_dir=BACKEND_DIR / "upload-confirmation",
             environment={
                 "UPLOAD_BUCKET_NAME": self._uploads_bucket.bucket_name,
@@ -132,6 +144,8 @@ class ApiStack(cdk.Stack):
         function = PythonLambda(
             self,
             "StartJob",
+            log_group=self._log_group,
+            log_level=self._log_level,
             source_dir=BACKEND_DIR / "start_job",
             environment={
                 "UPLOAD_BUCKET_NAME": self._uploads_bucket.bucket_name,

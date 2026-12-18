@@ -44,7 +44,7 @@ def enable_access_logs(
         scope,
         "AccessLogGroup",
         retention=logs.RetentionDays.ONE_MONTH,
-        # Same as the Lambda log groups of PythonLambda (the CDK default).
+        # Same as the shared Lambda log group of FoundationStack.
         removal_policy=cdk.RemovalPolicy.RETAIN,
     )
     cfn_stage = stage.node.default_child

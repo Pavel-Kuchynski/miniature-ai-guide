@@ -2,8 +2,8 @@
 
 Python AWS CDK app for the miniature-ai-guide infrastructure. It has one `dev` stage and six
 stacks. `FoundationStack` defines the jobs table, four S3 buckets, three SQS queues with
-dead-letter queues, all under new names, and the CloudFront distribution in front of the frontend
-bucket. `ApiStack` adds three Lambdas (upload URL, upload
+dead-letter queues, all under new names, the one log group that all Lambdas write to, and the
+CloudFront distribution in front of the frontend bucket. `ApiStack` adds three Lambdas (upload URL, upload
 confirmation, start job) behind an HTTP API with a JWT authorizer on the existing Cognito user
 pool; the start-job Lambda sends to the new paint queue.
 `WebSocketApiStack` adds the open_connection/close_connection Lambdas behind a WebSocket API with
@@ -26,12 +26,12 @@ Each class lives in its own module.
 | `app.py` | `build_app()`: reads the stage from the CDK context and creates the six stacks `miniature-ai-<stage>-foundation`, `miniature-ai-<stage>-api`, `miniature-ai-<stage>-websocket-api`, `miniature-ai-<stage>-pipeline`, `miniature-ai-<stage>-frontend` and `miniature-ai-<stage>-monitoring` (the others each depend on the first, the pipeline stack also on the WebSocket API stack and the monitoring stack also on the pipeline stack; the API stack takes the jobs table, uploads bucket and paint queue from it, the WebSocket API stack takes the jobs table, the pipeline stack takes the table, three buckets, three queues and the WebSocket stage, the frontend stack takes the frontend bucket and the distribution), passing them the name prefix `miniature-ai-<stage>`, the frontend origin, the distribution origin and the Cognito IDs. The frontend build folder is `frontend/dist` (a missing folder raises, see "Frontend hosting and deploy"). Runs `build_app().synth()` only when executed as the `app` command of `cdk.json` |
 | `stage_config.py` | `StageConfig` (frozen dataclass: `stage`, `account`, `region`, `frontend_origin`, `cognito_user_pool_id`, `cognito_client_id`, `openai_secret_name`) and `load_stage_config(stage)` |
 | `constants.py` | Values both stacks use: the local development origin `http://localhost:5173` and the CORS preflight cache time (3000 s), so the bucket and API CORS lists cannot drift |
-| `constructs/python_lambda.py` | `PythonLambda(scope, id, *, source_dir, environment, timeout_seconds=15)`: a Python 3.12 function (256 MB, 15 s timeout unless `timeout_seconds` says otherwise) with its own log group (one month retention) and its own role (no managed policy, only log writes to that group). The asset is built by local pip bundling, see "Lambda packaging without Docker". The folder has no `__init__.py` on purpose (it would shadow the PyPI `constructs` package) |
+| `constructs/python_lambda.py` | `PythonLambda(scope, id, *, source_dir, log_group, log_level, environment=None, timeout_seconds=15, shared_package_dir=...)`: a Python 3.12 function (256 MB, 15 s timeout unless `timeout_seconds` says otherwise) that writes to the shared log group passed in as `log_group` (the construct creates no log group) and has its own role (no managed policy, only log writes to that shared group). `log_level` becomes the `LOG_LEVEL` variable and wins over a `LOG_LEVEL` in `environment`. The asset is built by local pip bundling, see "Lambda packaging without Docker". The folder has no `__init__.py` on purpose (it would shadow the PyPI `constructs` package) |
 | `api_stack.py` | `ApiStack(scope, id, *, name_prefix, stage_name, distribution_origin, cognito_user_pool_id, cognito_client_id, jobs_table, uploads_bucket, paint_queue)`: the three Lambdas with their roles, the HTTP API `<prefix>-api` with one stage named after the stage (`dev`), the JWT authorizer, the three routes and the output `ApiUrl`. See "API stack" |
 | `websocket_api_stack.py` | `WebSocketApiStack(scope, id, *, name_prefix, stage_name, cognito_user_pool_id, cognito_client_id, jobs_table)`: the open_connection/close_connection Lambdas with their roles, the WebSocket API `<prefix>-websocket-api` with one stage named after the stage (`dev`), the `$connect`/`$disconnect` routes (no authorizer) and the output `WebSocketApiUrl`. See "WebSocket API stack" |
 | `pipeline_stack.py` | `PipelineStack(scope, id, *, name_prefix, openai_secret_name, jobs_table, uploads_bucket, paint_bucket, static_bucket, paint_queue, guide_creation_queue, result_queue, web_socket_stage)`: the paint, bedrock and result Lambdas with their roles and SQS event sources. See "Pipeline stack" |
-| `foundation_stack.py` | `FoundationStack(scope, id, *, name_prefix)`: the jobs table `<prefix>-jobs` (key `jobId`, index `connectionId-index`, TTL `ttl`, point-in-time recovery, retained), the buckets `<prefix>-uploads`, `-paint`, `-static` and `-frontend` (private, encrypted, SSL-only, retained; uploads expire after 1 day, paint after 3; CORS on uploads and paint with localhost and the distribution origin), the CloudFront distribution (OAC) in front of the frontend bucket (`self.distribution`), the queues `<prefix>-paint`, `-guide-creation` and `-result`, each with a `-dlq` queue, and one output per table, bucket and main queue name plus the distribution domain name and ID |
-| `monitoring_stack.py` | `MonitoringStack(scope, id, *, name_prefix, paint_queue, dead_letter_queues, lambda_functions)`: ten CloudWatch alarms and nothing else (no SNS topic, no alarm or OK actions). See "Monitoring stack" |
+| `foundation_stack.py` | `FoundationStack(scope, id, *, name_prefix)`: the jobs table `<prefix>-jobs` (key `jobId`, index `connectionId-index`, TTL `ttl`, point-in-time recovery, retained), the buckets `<prefix>-uploads`, `-paint`, `-static` and `-frontend` (private, encrypted, SSL-only, retained; uploads expire after 1 day, paint after 3; CORS on uploads and paint with localhost and the distribution origin), the CloudFront distribution (OAC) in front of the frontend bucket (`self.distribution`), the queues `<prefix>-paint`, `-guide-creation` and `-result`, each with a `-dlq` queue, the one shared Lambda log group (`self.log_group`, one month retention, retained, no fixed name; see "Shared Lambda log group"), and one output per table, bucket and main queue name plus the distribution domain name and ID |
+| `monitoring_stack.py` | `MonitoringStack(scope, id, *, name_prefix, paint_queue, dead_letter_queues, lambda_functions, log_group)`: ten CloudWatch alarms and nothing else (no SNS topic, no alarm or OK actions). See "Monitoring stack" |
 | `access_logs.py` | `enable_access_logs(scope, stage)`: gives an HTTP or WebSocket stage JSON access logs (request ID, IP, time, route key, status, error message) in a new log group with 30-day retention. Used by `ApiStack` and `WebSocketApiStack`. See "Access logs" |
 | `frontend_stack.py` | `FrontendStack(scope, id, *, frontend_bucket, distribution, frontend_dist_path)`: one `BucketDeployment` of the built frontend (`frontend/dist`) into the frontend bucket with a `/*` invalidation of the distribution. See "Frontend hosting and deploy" |
 | `assets/` | The seed files of the static bucket: `prompts/paint_images_prompt.txt`, `prompts/miniature-photo-to-rgb-prompt.md` and `vallejo/vallejo_colors.csv`. Copied byte for byte, see "Seed of the static bucket" |
@@ -39,7 +39,7 @@ Each class lives in its own module.
 | `requirements.txt` | Exact pins of `aws-cdk-lib` and `constructs` |
 | `requirements-dev.txt` | `-r requirements.txt`, `pytest` and `cdk-nag==3.1.0`. Reverify the CDK Nag validation plugin when changing the CDK library or CLI pin |
 | `pytest.ini` | `pythonpath = .` so `pytest infra/tests` works from the repository root |
-| `tests/` | `test_stage_config.py`; `test_foundation_stack.py` (assertions on the synthesised template: table, buckets, queues, distribution, outputs, names); `test_frontend_stack.py` (the deployment, its target and invalidation, a missing build folder); `test_python_lambda.py` (the construct and the bundling helper, with `subprocess.run` faked); `test_api_stack.py` (routes, authorizer, CORS, stage and its access logs, environment and role statements of the three functions); `test_websocket_api_stack.py` (routes, no authorizer, stage and its access logs, environment and role statements of the two functions); `test_pipeline_stack.py` (event sources, timeouts, environment, role statements, Bedrock ARNs, secret handling); `test_monitoring_stack.py` (the ten alarms, their names, dimensions and thresholds, no actions); `test_app.py` |
+| `tests/` | `test_stage_config.py`; `test_foundation_stack.py` (assertions on the synthesised template: table, buckets, queues, distribution, outputs, names); `test_frontend_stack.py` (the deployment, its target and invalidation, a missing build folder); `test_python_lambda.py` (the construct, the bundling helper with `subprocess.run` faked, and the asset hash); `test_api_stack.py` (routes, authorizer, CORS, stage and its access logs, environment and role statements of the three functions); `test_websocket_api_stack.py` (routes, no authorizer, stage and its access logs, environment and role statements of the two functions); `test_pipeline_stack.py` (event sources, timeouts, environment, role statements, Bedrock ARNs, secret handling); `test_monitoring_stack.py` (the ten alarms, their names, dimensions and thresholds, no actions); `test_app.py` |
 
 ### Seed of the static bucket
 
@@ -84,8 +84,9 @@ put its URL into a local, git-ignored `frontend/.env.local` (see `frontend/READM
   `FoundationStack` as arguments. CDK therefore adds export outputs to `FoundationStack` (they
   show up in its `cdk diff`), and the foundation stack cannot be deleted or have those three
   resources replaced while the API stack uses them.
-- **Roles.** Each function has its own role with no managed policy. Every role may write to the log
-  group of its own function (`logs:CreateLogStream`, `logs:PutLogEvents`), plus:
+- **Roles.** Each function has its own role with no managed policy. Every role may write to the
+  shared Lambda log group of `FoundationStack` (`logs:CreateLogStream`, `logs:PutLogEvents`),
+  plus:
 
 | Function | Environment variables | Role statements |
 |---|---|---|
@@ -115,7 +116,8 @@ deployed by `deploy.yml` is built with the `WebSocketApiUrl` output.
 - **Wiring.** The stack takes the jobs table from `FoundationStack` as an argument, the same way
   `ApiStack` does.
 - **Roles.** Each function has its own role with no managed policy. Every role may write to the
-  log group of its own function (`logs:CreateLogStream`, `logs:PutLogEvents`), plus:
+  shared Lambda log group of `FoundationStack` (`logs:CreateLogStream`, `logs:PutLogEvents`),
+  plus:
 
 | Function | Environment variables | Role statements |
 |---|---|---|
@@ -156,8 +158,8 @@ queue.
   it routes to, both derived from that constant. The account must have access to the model.
 - **WebSocket.** `result` gets `VITE_WS_BASE_URL` from the WebSocket stage URL, and
   `execute-api:ManageConnections` only on `POST /@connections/*` of that API and stage.
-- **Roles.** Each function has its own role with no managed policy, with log writes to its own log
-  group and exact grants on the jobs table, buckets and queues named in `pipeline_stack.py`
+- **Roles.** Each function has its own role with no managed policy, with log writes to the shared
+  Lambda log group and exact grants on the jobs table, buckets and queues named in `pipeline_stack.py`
   (prefix-limited S3 object and list grants, `sqs:SendMessage` on the target queues; the SQS
   consume statements come from the event source). The tests compare each statement list exactly.
 
@@ -167,12 +169,32 @@ queue.
 | `bedrock` | `PAINT_BUCKET_NAME`, `STATIC_BUCKET_NAME`, `JOBS_TABLE_NAME`, `RESULT_QUEUE_URL`, `BEDROCK_MODEL_ID` |
 | `result` | `PAINT_BUCKET_NAME`, `STATIC_BUCKET_NAME`, `JOBS_TABLE_NAME`, `VITE_WS_BASE_URL` |
 
+## Shared Lambda log group
+
+`FoundationStack` creates one CloudWatch log group (`self.log_group`, construct `LambdaLogGroup`)
+that all eight Lambdas write to. It keeps logs for one month (`ONE_MONTH`), is retained when the
+stack is deleted or the group is replaced (`RETAIN`) and has no fixed name, so CloudFormation
+generates it. `PythonLambda` creates no group of its own: `ApiStack`, `WebSocketApiStack` and
+`PipelineStack` take `log_group` and `log_level` as arguments and pass them to every function.
+Each function sets `LoggingConfig.LogGroup` to the shared group and has `LOG_LEVEL` in its
+environment (the value of the optional `LOG_LEVEL` variable, `INFO` by default). Every role may
+write only to this group; the access-log groups of the two API stages are separate.
+`MonitoringStack` also receives the group but does not use it yet: it is reserved for later
+log-based alarms, so it still holds ten alarms.
+
+The old per-function groups (`/aws/lambda/<function name>`, created by Lambda on first invoke) are
+no longer managed by the stack once the functions log to the shared group. They stay in the
+account until story #149 cleans them up. The handlers do not read `LOG_LEVEL` yet; the shared
+`miniature_logging` package is bundled into every asset, and the handlers adopt it in later
+stories (#144, #145). In a real synth the CDK-managed log groups of the BucketDeployment helper
+Lambdas (`FoundationStack`, `FrontendStack`) also appear; they do not belong to `PythonLambda`.
+
 ## Access logs
 
 The stage of the HTTP API and the stage of the WebSocket API each write one JSON line per request
 (`requestId`, `ip`, `requestTime`, `routeKey`, `status`, `errorMessage`) to their own CloudWatch
-log group, kept for 30 days (`access_logs.py`). The Lambda log groups were already kept for 30 days
-(`PythonLambda`) and are unchanged. The L2 stages take no log format, so the L1 stage of each is
+log group, kept for 30 days (`access_logs.py`). These two groups are separate from the shared
+Lambda log group (see "Shared Lambda log group"). The L2 stages take no log format, so the L1 stage of each is
 set.
 
 **Prerequisite (by hand, once per account and region).** API Gateway writes access logs with the
@@ -247,7 +269,7 @@ after the frontend is built with the `ApiUrl` and `WebSocketApiUrl` stack output
 variables, `miniature-ai-dev-frontend`. Runs are queued one at a time (concurrency group `deploy-cdk`). It
 reads the repository variables `AWS_REGION`, `FRONTEND_ORIGIN`, `COGNITO_USER_POOL_ID`,
 `COGNITO_CLIENT_ID`, `COGNITO_HOSTED_UI_DOMAIN`, `FRONTEND_REDIRECT_URLS` and `OPENAI_SECRET_NAME`,
-and the run fails at the start if one is empty.
+and the run fails at the start if one is empty. It also passes the optional `LOG_LEVEL` (`INFO` when unset) to both deploy phases.
 
 The steps below are the manual fallback. The commands touch the shared AWS account, so each AWS
 step needs the developer's explicit approval.
@@ -351,6 +373,7 @@ derived from the secret and passed on through `GITHUB_ENV`.
 | `COGNITO_USER_POOL_ID` | used now | Cognito user pool (created by hand) the API authorizer trusts, in the `<region>_<id>` form. Read only by the `diff` job; tests and synth use a placeholder. Must be created before the `diff` job can pass |
 | `COGNITO_CLIENT_ID` | used now | Cognito app client (created by hand; the token audience), letters and digits only: a space, line break or hyphen fails the config check, and the error does not print the value. Read only by the `diff` job; tests and synth use a placeholder. Must be created before the `diff` job can pass |
 | `OPENAI_SECRET_NAME` | used now | Name of the Secrets Manager secret with the OpenAI key (a JSON secret with the key `OPENAI_API_KEY`). Read only by the `diff` job; tests and synth use a placeholder. Must be created before the `diff` job can pass |
+| `LOG_LEVEL` | optional | Log level of the Lambdas: `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL`, strict upper case (`info` fails the config check). Unset or blank means `INFO`, which is also the default. Read by the CDK app at synth time: `deploy.yml` (both phases) and the `diff` job pass it from the variable, tests and synth use the placeholder `INFO` |
 | `COGNITO_HOSTED_UI_DOMAIN` | used by `deploy.yml` | Cognito Hosted UI domain (host name, no scheme), built into the frontend as `VITE_COGNITO_HOSTED_UI_DOMAIN`. Not read by the CDK app. Set once by hand |
 | `FRONTEND_REDIRECT_URLS` | used by `deploy.yml` | Comma-separated sign-in and sign-out redirect URLs registered on the Cognito app client, built into the frontend as `VITE_FRONTEND_REDIRECT_URLS`. Not read by the CDK app. Set once by hand; it must include the CDK distribution origin before the first `deploy.yml` run, or sign-in on that site fails |
 | `ALARM_EMAIL` | later stories | Address for alarm notifications. Not read by the app yet |
@@ -542,13 +565,13 @@ troubleshooting the cleanup error itself.
 `.github/workflows/infra_ci.yml` ("Infra CI") runs on pull requests to `main` that touch `infra/**`,
 the eight backend modules the stacks package (`backend/lambda_upload/**`,
 `backend/upload-confirmation/**`, `backend/start_job/**`, `backend/open_connection/**`,
-`backend/close_connection/**`, `backend/paint/**`, `backend/bedrock/**`, `backend/result/**`), the
+`backend/close_connection/**`, `backend/paint/**`, `backend/bedrock/**`, `backend/result/**`), the shared logging package (`backend/_shared/**`, bundled into every asset), the
 frontend (`frontend/**`, because `FrontendStack` deploys its build) or the workflow file, and on
 `workflow_dispatch`. Runs for the same ref cancel each other.
 
 | Job | What it does |
 |---|---|
-| `test-and-synth` | No AWS access or OIDC token. Python 3.12, Node 24, installs `infra/requirements.txt` and `infra/requirements-dev.txt` and the pinned CLI, builds the frontend with placeholder `VITE_*` values, runs `pytest infra/tests` from the repository root and then runs the required `cdk synth` in `infra/`. A separate step runs `cdk synth` with `CDK_NAG=1` afterward. Both synths use placeholders, including the secret name, and run real pip bundling for all eight Lambda assets |
+| `test-and-synth` | No AWS access or OIDC token. Python 3.12, Node 24, installs `infra/requirements.txt` and `infra/requirements-dev.txt` and the pinned CLI, builds the frontend with placeholder `VITE_*` values, runs `pytest infra/tests` from the repository root and then runs the required `cdk synth` in `infra/`. A separate step runs `cdk synth` with `CDK_NAG=1` afterward. Both synths use placeholders, including the secret name and `LOG_LEVEL`, and run real pip bundling for all eight Lambda assets |
 | `diff` | Runs after `test-and-synth`. Builds the frontend the same way (the diff also synthesises, and synth fails without `frontend/dist`), assumes the read-only role through OIDC and runs `cdk diff`, which bundles the assets the same way (it needs `pip` and network access on the runner) |
 
 The CI build uses placeholder `VITE_*` values and is never deployed. The build that is deployed is
@@ -630,8 +653,11 @@ Checks behind the plan, recorded with what was observed.
   --implementation cp --python-version 3.12 --only-binary=:all: --upgrade` (the CDK build adds `--no-compile`, so the asset holds
   no `.pyc` files of the interpreter that runs the synth). The Lambdas may depend on compiled wheels, which
   this recipe fetches for Linux. `PythonLambda` does this: a local bundling step copies the module
-  source (without `tests/`, `README.md`, `requirements*.txt` and caches) and runs the pip command
-  above into the asset folder. The `image` that the CDK bundling options require is never pulled,
+  source and the shared `backend/_shared/miniature_logging` package (both without `tests/`,
+  `README.md`, `requirements*.txt` and caches; the package lands in the asset root) and runs the pip
+  command above into the asset folder. The asset hash is a custom sha256 over the sorted relative
+  paths and contents of the module and of `miniature_logging` (same exclusions), so a change in
+  `_shared` changes every asset. The `image` that the CDK bundling options require is never pulled,
   because the local step always succeeds or raises. Only the CI `cdk synth` proves this path,
   since the unit tests do not run pip.
   Note that every module's own `requirements.txt` is installed as it is, so `lambda_upload` also

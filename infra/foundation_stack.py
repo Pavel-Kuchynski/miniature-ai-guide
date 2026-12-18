@@ -7,6 +7,7 @@ import aws_cdk as cdk
 from aws_cdk import aws_cloudfront as cloudfront
 from aws_cdk import aws_cloudfront_origins as origins
 from aws_cdk import aws_dynamodb as dynamodb
+from aws_cdk import aws_logs as logs
 from aws_cdk import aws_s3 as s3
 from aws_cdk import aws_s3_deployment as s3_deployment
 from aws_cdk import aws_sqs as sqs
@@ -34,7 +35,7 @@ PAINT_EXPIRATION_DAYS = 3
 
 
 class FoundationStack(cdk.Stack):
-    """Shared jobs table, buckets, queues and frontend distribution.
+    """Shared jobs table, buckets, queues, log group and distribution.
 
     The resource names are built from `name_prefix`, for example
     `miniature-ai-dev`, so they never clash with the resources that
@@ -69,6 +70,7 @@ class FoundationStack(cdk.Stack):
         self.jobs_table = self._create_jobs_table()
         self._create_buckets()
         self._create_queues()
+        self.log_group = self._create_log_group()
         self._seed_static_bucket()
         self._add_outputs()
 
@@ -99,6 +101,19 @@ class FoundationStack(cdk.Stack):
             projection_type=dynamodb.ProjectionType.KEYS_ONLY,
         )
         return table
+
+    def _create_log_group(self) -> logs.LogGroup:
+        """Create the one log group that all Lambdas write to.
+
+        No name is set, so CloudFormation generates one and a later
+        replacement cannot clash with it. The group outlives the stack.
+        """
+        return logs.LogGroup(
+            self,
+            "LambdaLogGroup",
+            retention=logs.RetentionDays.ONE_MONTH,
+            removal_policy=cdk.RemovalPolicy.RETAIN,
+        )
 
     def _create_buckets(self) -> None:
         """Create the frontend, uploads, paint and static buckets.

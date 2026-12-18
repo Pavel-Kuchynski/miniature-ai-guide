@@ -230,3 +230,47 @@ def test_load_stage_config_raises_when_openai_secret_name_is_blank(
 
     with pytest.raises(RuntimeError, match="OPENAI_SECRET_NAME"):
         load_stage_config("dev")
+
+
+def test_load_stage_config_defaults_log_level_to_info_when_unset(
+    monkeypatch,
+):
+    monkeypatch.delenv("LOG_LEVEL", raising=False)
+
+    config = load_stage_config("dev")
+
+    assert config.log_level == "INFO"
+
+
+@pytest.mark.parametrize("value", ["", "   ", "\t\n"])
+def test_load_stage_config_defaults_log_level_to_info_when_blank(
+    monkeypatch, value
+):
+    monkeypatch.setenv("LOG_LEVEL", value)
+
+    config = load_stage_config("dev")
+
+    assert config.log_level == "INFO"
+
+
+@pytest.mark.parametrize(
+    "level", ["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
+)
+def test_load_stage_config_accepts_log_level(monkeypatch, level):
+    monkeypatch.setenv("LOG_LEVEL", level)
+
+    config = load_stage_config("dev")
+
+    assert config.log_level == level
+
+
+@pytest.mark.parametrize(
+    "level", ["TRACE", "info", "Info", "WARN", " INFO", "INFO\n"]
+)
+def test_load_stage_config_rejects_invalid_log_level_naming_variable(
+    monkeypatch, level
+):
+    monkeypatch.setenv("LOG_LEVEL", level)
+
+    with pytest.raises(RuntimeError, match="LOG_LEVEL"):
+        load_stage_config("dev")

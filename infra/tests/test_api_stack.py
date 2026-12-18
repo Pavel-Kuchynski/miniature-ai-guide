@@ -73,6 +73,8 @@ def deployed() -> Deployed:
         jobs_table=foundation.jobs_table,
         uploads_bucket=foundation.uploads_bucket,
         paint_queue=foundation.paint_queue,
+        log_group=foundation.log_group,
+        log_level="INFO",
         env=env,
     )
     return Deployed(
@@ -156,6 +158,16 @@ def _paint_queue_arn(deployed: Deployed) -> dict[str, Any]:
     return _import_of(deployed, {"Fn::GetAtt": [queue_id, "Arn"]})
 
 
+def _log_group_name(deployed: Deployed) -> dict[str, Any]:
+    group_id = _foundation_id(deployed, deployed.foundation.log_group)
+    return _import_of(deployed, {"Ref": group_id})
+
+
+def _log_group_arn(deployed: Deployed) -> dict[str, Any]:
+    group_id = _foundation_id(deployed, deployed.foundation.log_group)
+    return _import_of(deployed, {"Fn::GetAtt": [group_id, "Arn"]})
+
+
 def _routes(template: Template) -> dict[str, Any]:
     """The route properties keyed by route key."""
     found = template.find_resources("AWS::ApiGatewayV2::Route")
@@ -213,6 +225,8 @@ def test_authorizer_issuer_uses_the_region_of_the_pool_id():
         jobs_table=foundation.jobs_table,
         uploads_bucket=foundation.uploads_bucket,
         paint_queue=foundation.paint_queue,
+        log_group=foundation.log_group,
+        log_level="INFO",
         env=cdk.Environment(account=FAKE_ACCOUNT, region=FAKE_REGION),
     )
 
@@ -321,7 +335,7 @@ def test_api_url_output_ends_with_the_stage_path(api_template):
 def _expected_environment(deployed: Deployed) -> dict[str, dict[str, Any]]:
     bucket_name = _uploads_bucket_name(deployed)
     table_name = _table_name(deployed)
-    return {
+    expected = {
         "lambda_upload": {"UPLOAD_BUCKET_NAME": bucket_name},
         "upload-confirmation": {
             "UPLOAD_BUCKET_NAME": bucket_name,
@@ -332,6 +346,10 @@ def _expected_environment(deployed: Deployed) -> dict[str, dict[str, Any]]:
             "JOBS_TABLE_NAME": table_name,
             "PAINT_QUEUE_URL": _paint_queue_url(deployed),
         },
+    }
+    return {
+        name: {**variables, "LOG_LEVEL": "INFO"}
+        for name, variables in expected.items()
     }
 
 
@@ -373,8 +391,10 @@ def test_function_environment_holds_the_variables_its_handler_needs(
     variables = _function_variables(deployed, api_template, name)
 
     assert required
+    # The handlers do not read LOG_LEVEL yet; the shared logging
+    # package that does is wired in by a follow-up.
     assert required <= set(variables)
-    assert set(variables) <= required | optional
+    assert set(variables) - {"LOG_LEVEL"} <= required | optional
 
 
 def _normalize(statement: dict[str, Any]) -> dict[str, Any]:
@@ -407,11 +427,7 @@ def _allow(
 def _expected_statements(
     deployed: Deployed, name: str
 ) -> list[dict[str, Any]]:
-    log_group = _function_resource(deployed, name).log_group
-    log_group_id = deployed.api.get_logical_id(log_group.node.default_child)
-    logs_statement = _allow(
-        LOG_ACTIONS, {"Fn::GetAtt": [log_group_id, "Arn"]}
-    )
+    logs_statement = _allow(LOG_ACTIONS, _log_group_arn(deployed))
     bucket_arn = _uploads_bucket_arn(deployed)
     list_uploads = _allow(
         ["s3:ListBucket"], bucket_arn, UPLOADS_PREFIX_CONDITION
@@ -485,6 +501,33 @@ def test_stack_has_only_the_three_function_roles_and_inline_policies(
     assert len(roles) == 3
     assert len(policies) == 3
     assert managed == {}
+
+
+def test_stack_creates_no_log_group_for_its_functions(api_template):
+    # Only the access-log group of the stage remains.
+    groups = api_template.find_resources("AWS::Logs::LogGroup")
+
+    assert len(groups) == 1
+
+
+@pytest.mark.parametrize("name", FUNCTION_NAMES)
+def test_function_writes_to_the_shared_log_group(deployed, name):
+    resources = deployed.api_template.to_json()["Resources"]
+    function = resources[_function_id(deployed, name)]
+
+    logging_config = function["Properties"]["LoggingConfig"]
+
+    assert logging_config["LogGroup"] == _log_group_name(deployed)
+
+
+@pytest.mark.parametrize("name", FUNCTION_NAMES)
+def test_function_gets_the_log_level(deployed, name):
+    resources = deployed.api_template.to_json()["Resources"]
+    function = resources[_function_id(deployed, name)]
+
+    variables = function["Properties"]["Environment"]["Variables"]
+
+    assert variables["LOG_LEVEL"] == "INFO"
 
 
 def test_stack_has_exactly_the_three_functions(api_template):

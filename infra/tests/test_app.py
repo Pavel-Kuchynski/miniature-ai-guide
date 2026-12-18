@@ -118,6 +118,99 @@ def test_build_app_creates_ten_alarms_in_the_monitoring_stack(dist_path):
     assert len(alarms) == 10
 
 
+LAMBDA_STACKS = [
+    "miniature-ai-dev-api",
+    "miniature-ai-dev-websocket-api",
+    "miniature-ai-dev-pipeline",
+]
+
+
+def _resources(stack, resource_type):
+    return {
+        logical_id: resource
+        for logical_id, resource in stack.template["Resources"].items()
+        if resource["Type"] == resource_type
+    }
+
+
+def _lambda_functions(assembly):
+    return [
+        function
+        for name in LAMBDA_STACKS
+        for function in _resources(
+            assembly.get_stack_by_name(name), "AWS::Lambda::Function"
+        ).values()
+    ]
+
+
+def test_build_app_has_one_lambda_log_group_and_two_access_log_groups(
+    dist_path,
+):
+    assembly = build_app(DEV_CONTEXT, dist_path).synth()
+
+    counts = {
+        stack.stack_name: len(_resources(stack, "AWS::Logs::LogGroup"))
+        for stack in assembly.stacks
+    }
+
+    assert counts == {
+        "miniature-ai-dev-foundation": 1,
+        "miniature-ai-dev-api": 1,
+        "miniature-ai-dev-frontend": 0,
+        "miniature-ai-dev-websocket-api": 1,
+        "miniature-ai-dev-pipeline": 0,
+        "miniature-ai-dev-monitoring": 0,
+    }
+
+
+def test_build_app_points_all_eight_functions_at_the_shared_log_group(
+    dist_path,
+):
+    assembly = build_app(DEV_CONTEXT, dist_path).synth()
+    foundation = assembly.get_stack_by_name("miniature-ai-dev-foundation")
+    (group_id,) = _resources(foundation, "AWS::Logs::LogGroup")
+    exports = [
+        output["Export"]["Name"]
+        for output in foundation.template["Outputs"].values()
+        if output["Value"] == {"Ref": group_id}
+    ]
+    assert len(exports) == 1
+
+    functions = _lambda_functions(assembly)
+
+    assert len(functions) == 8
+    for function in functions:
+        logging_config = function["Properties"]["LoggingConfig"]
+        assert logging_config["LogGroup"] == {"Fn::ImportValue": exports[0]}
+
+
+def test_build_app_gives_all_eight_functions_the_default_log_level(
+    dist_path,
+):
+    assembly = build_app(DEV_CONTEXT, dist_path).synth()
+
+    functions = _lambda_functions(assembly)
+
+    assert len(functions) == 8
+    for function in functions:
+        variables = function["Properties"]["Environment"]["Variables"]
+        assert variables["LOG_LEVEL"] == "INFO"
+
+
+def test_build_app_passes_the_log_level_variable_to_all_functions(
+    dist_path, monkeypatch
+):
+    monkeypatch.setenv("LOG_LEVEL", "DEBUG")
+    assembly = build_app(DEV_CONTEXT, dist_path).synth()
+
+    functions = _lambda_functions(assembly)
+
+    assert len(functions) == 8
+    for function in functions:
+        variables = function["Properties"]["Environment"]["Variables"]
+        assert variables["LOG_LEVEL"] == "DEBUG"
+
+
 def test_build_app_passes_the_cognito_ids_to_the_authorizer(dist_path):
     app = build_app(DEV_CONTEXT, dist_path)
 

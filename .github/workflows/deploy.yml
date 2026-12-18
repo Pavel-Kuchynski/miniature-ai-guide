@@ -50,6 +50,8 @@ name: Deploy CDK
 #                           into the frontend; it must contain the CloudFront
 #                           origin or sign-in fails on that site
 #   - variable OPENAI_SECRET_NAME   Secrets Manager name of the OpenAI key
+#   - variable LOG_LEVEL (optional)   Lambda log level (DEBUG, INFO, WARNING,
+#                           ERROR or CRITICAL); INFO when unset
 #   The variables VITE_API_BASE_URL and VITE_WS_BASE_URL are not read here:
 #   the URLs come from the stack outputs.
 #   The one-time account setup (bootstrap and the role) is a manual step.
@@ -199,6 +201,7 @@ jobs:
           COGNITO_USER_POOL_ID: eu-west-1_Placeholder
           COGNITO_CLIENT_ID: placeholderclientid
           OPENAI_SECRET_NAME: placeholder-secret-name
+          LOG_LEVEL: INFO
         run: pytest infra/tests
 
   deploy:
@@ -327,6 +330,7 @@ jobs:
           COGNITO_USER_POOL_ID: ${{ vars.COGNITO_USER_POOL_ID }}
           COGNITO_CLIENT_ID: ${{ vars.COGNITO_CLIENT_ID }}
           OPENAI_SECRET_NAME: ${{ vars.OPENAI_SECRET_NAME }}
+          LOG_LEVEL: ${{ vars.LOG_LEVEL }}
         run: |
           cdk deploy \
             miniature-ai-dev-foundation \
@@ -378,4 +382,5 @@ jobs:
           COGNITO_USER_POOL_ID: ${{ vars.COGNITO_USER_POOL_ID }}
           COGNITO_CLIENT_ID: ${{ vars.COGNITO_CLIENT_ID }}
           OPENAI_SECRET_NAME: ${{ vars.OPENAI_SECRET_NAME }}
+          LOG_LEVEL: ${{ vars.LOG_LEVEL }}
         run: cdk deploy miniature-ai-dev-frontend --require-approval never

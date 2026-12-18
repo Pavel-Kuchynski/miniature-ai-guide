@@ -58,6 +58,8 @@ def _build(
         cognito_user_pool_id=cognito_user_pool_id,
         cognito_client_id=CLIENT_ID,
         jobs_table=foundation.jobs_table,
+        log_group=foundation.log_group,
+        log_level="INFO",
         env=env,
     )
     return Deployed(
@@ -125,6 +127,16 @@ def _table_name(deployed: Deployed) -> dict[str, Any]:
 def _table_arn(deployed: Deployed) -> dict[str, Any]:
     table_id = _foundation_id(deployed, deployed.foundation.jobs_table)
     return _import_of(deployed, {"Fn::GetAtt": [table_id, "Arn"]})
+
+
+def _log_group_name(deployed: Deployed) -> dict[str, Any]:
+    group_id = _foundation_id(deployed, deployed.foundation.log_group)
+    return _import_of(deployed, {"Ref": group_id})
+
+
+def _log_group_arn(deployed: Deployed) -> dict[str, Any]:
+    group_id = _foundation_id(deployed, deployed.foundation.log_group)
+    return _import_of(deployed, {"Fn::GetAtt": [group_id, "Arn"]})
 
 
 def _routes(template: Template) -> dict[str, Any]:
@@ -251,7 +263,7 @@ def test_websocket_api_url_output_matches_the_stage_url(
 
 def _expected_environment(deployed: Deployed) -> dict[str, dict[str, Any]]:
     table_name = _table_name(deployed)
-    return {
+    expected = {
         "open_connection": {
             "COGNITO_REGION": "eu-west-1",
             "COGNITO_USER_POOL_ID": USER_POOL_ID,
@@ -259,6 +271,10 @@ def _expected_environment(deployed: Deployed) -> dict[str, dict[str, Any]]:
             "JOBS_TABLE_NAME": table_name,
         },
         "close_connection": {"JOBS_TABLE_NAME": table_name},
+    }
+    return {
+        name: {**variables, "LOG_LEVEL": "INFO"}
+        for name, variables in expected.items()
     }
 
 
@@ -309,13 +325,7 @@ def _allow(actions: list[str], resource: Any) -> dict[str, Any]:
 def _expected_statements(
     deployed: Deployed, name: str
 ) -> list[dict[str, Any]]:
-    log_group = _function_resource(deployed, name).log_group
-    log_group_id = deployed.websocket_api.get_logical_id(
-        log_group.node.default_child
-    )
-    logs_statement = _allow(
-        LOG_ACTIONS, {"Fn::GetAtt": [log_group_id, "Arn"]}
-    )
+    logs_statement = _allow(LOG_ACTIONS, _log_group_arn(deployed))
     table_arn = _table_arn(deployed)
     gsi_arn = {"Fn::Join": ["", [table_arn, CONNECTION_ID_INDEX_SUFFIX]]}
     expected = {
@@ -384,6 +394,25 @@ def test_stack_has_only_the_two_function_roles_and_inline_policies(
     assert len(roles) == 2
     assert len(policies) == 2
     assert managed == {}
+
+
+def test_stack_creates_no_log_group_for_its_functions(
+    websocket_api_template,
+):
+    # Only the access-log group of the stage remains.
+    groups = websocket_api_template.find_resources("AWS::Logs::LogGroup")
+
+    assert len(groups) == 1
+
+
+@pytest.mark.parametrize("name", FUNCTION_NAMES)
+def test_function_writes_to_the_shared_log_group(deployed, name):
+    resources = deployed.websocket_api_template.to_json()["Resources"]
+    function = resources[_function_id(deployed, name)]
+
+    logging_config = function["Properties"]["LoggingConfig"]
+
+    assert logging_config["LogGroup"] == _log_group_name(deployed)
 
 
 def test_stack_has_exactly_the_two_functions(websocket_api_template):
