@@ -321,14 +321,24 @@ def test_static_and_frontend_buckets_have_no_cors(template, name):
     assert "CorsConfiguration" not in bucket["Properties"]
 
 
-def test_stack_has_exactly_one_log_group_for_the_lambdas(template):
+def _shared_log_group(template):
+    groups = template.find_resources("AWS::Logs::LogGroup")
+    (group,) = [
+        group
+        for logical_id, group in groups.items()
+        if logical_id.startswith("LambdaLogGroup")
+    ]
+    return group
+
+
+def test_stack_has_the_shared_log_group_and_the_helper_log_group(template):
     groups = template.find_resources("AWS::Logs::LogGroup")
 
-    assert len(groups) == 1
+    assert len(groups) == 2
 
 
 def test_log_group_keeps_logs_for_one_month_and_is_retained(template):
-    group = next(iter(template.find_resources("AWS::Logs::LogGroup").values()))
+    group = _shared_log_group(template)
 
     assert group["Properties"]["RetentionInDays"] == 30
     assert group["DeletionPolicy"] == "Retain"
@@ -336,7 +346,7 @@ def test_log_group_keeps_logs_for_one_month_and_is_retained(template):
 
 
 def test_log_group_has_no_fixed_name(template):
-    group = next(iter(template.find_resources("AWS::Logs::LogGroup").values()))
+    group = _shared_log_group(template)
 
     assert "LogGroupName" not in group["Properties"]
 
@@ -414,6 +424,29 @@ def test_seeds_static_bucket_without_pruning(template):
     assert properties["Prune"] is False
     assert properties["DestinationBucketName"] == {"Ref": static_bucket_id}
     assert "DestinationBucketKeyPrefix" not in properties
+
+
+def test_seed_helper_writes_to_a_one_month_retained_unnamed_group(template):
+    functions = template.find_resources("AWS::Lambda::Function")
+    (helper,) = functions.values()
+    group_ref = helper["Properties"]["LoggingConfig"]["LogGroup"]
+    groups = template.find_resources("AWS::Logs::LogGroup")
+
+    group = groups[group_ref["Ref"]]
+    assert not group_ref["Ref"].startswith("LambdaLogGroup")
+    assert group["Properties"]["RetentionInDays"] == 30
+    assert group["DeletionPolicy"] == "Retain"
+    assert group["UpdateReplacePolicy"] == "Retain"
+    assert "LogGroupName" not in group["Properties"]
+
+
+def test_stack_has_no_log_group_with_the_731_day_default(template):
+    groups = template.find_resources("AWS::Logs::LogGroup")
+
+    retentions = [
+        group["Properties"].get("RetentionInDays") for group in groups.values()
+    ]
+    assert 731 not in retentions
 
 
 @pytest.mark.parametrize("key", SEED_KEYS)

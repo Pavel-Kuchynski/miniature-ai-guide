@@ -263,6 +263,21 @@ class FoundationStack(cdk.Stack):
             sources=[s3_deployment.Source.asset(str(SEED_ASSETS_DIR))],
             destination_bucket=self.static_bucket,
             prune=False,
+            log_group=self._create_helper_log_group(),
+        )
+
+    def _create_helper_log_group(self) -> logs.LogGroup:
+        """Create the log group of the static seed deployment helper.
+
+        Without it CDK creates a managed group that keeps logs for 731
+        days. No name is set and the group outlives the stack, like the
+        shared Lambda log group.
+        """
+        return logs.LogGroup(
+            self,
+            "StaticSeedLogGroup",
+            retention=logs.RetentionDays.ONE_MONTH,
+            removal_policy=cdk.RemovalPolicy.RETAIN,
         )
 
     def _add_outputs(self) -> None:

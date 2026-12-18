@@ -30,16 +30,16 @@ Each class lives in its own module.
 | `api_stack.py` | `ApiStack(scope, id, *, name_prefix, stage_name, distribution_origin, cognito_user_pool_id, cognito_client_id, jobs_table, uploads_bucket, paint_queue)`: the three Lambdas with their roles, the HTTP API `<prefix>-api` with one stage named after the stage (`dev`), the JWT authorizer, the three routes and the output `ApiUrl`. See "API stack" |
 | `websocket_api_stack.py` | `WebSocketApiStack(scope, id, *, name_prefix, stage_name, cognito_user_pool_id, cognito_client_id, jobs_table)`: the open_connection/close_connection Lambdas with their roles, the WebSocket API `<prefix>-websocket-api` with one stage named after the stage (`dev`), the `$connect`/`$disconnect` routes (no authorizer) and the output `WebSocketApiUrl`. See "WebSocket API stack" |
 | `pipeline_stack.py` | `PipelineStack(scope, id, *, name_prefix, openai_secret_name, jobs_table, uploads_bucket, paint_bucket, static_bucket, paint_queue, guide_creation_queue, result_queue, web_socket_stage)`: the paint, bedrock and result Lambdas with their roles and SQS event sources. See "Pipeline stack" |
-| `foundation_stack.py` | `FoundationStack(scope, id, *, name_prefix)`: the jobs table `<prefix>-jobs` (key `jobId`, index `connectionId-index`, TTL `ttl`, point-in-time recovery, retained), the buckets `<prefix>-uploads`, `-paint`, `-static` and `-frontend` (private, encrypted, SSL-only, retained; uploads expire after 1 day, paint after 3; CORS on uploads and paint with localhost and the distribution origin), the CloudFront distribution (OAC) in front of the frontend bucket (`self.distribution`), the queues `<prefix>-paint`, `-guide-creation` and `-result`, each with a `-dlq` queue, the one shared Lambda log group (`self.log_group`, one month retention, retained, no fixed name; see "Shared Lambda log group"), and one output per table, bucket and main queue name plus the distribution domain name and ID |
+| `foundation_stack.py` | `FoundationStack(scope, id, *, name_prefix)`: the jobs table `<prefix>-jobs` (key `jobId`, index `connectionId-index`, TTL `ttl`, point-in-time recovery, retained), the buckets `<prefix>-uploads`, `-paint`, `-static` and `-frontend` (private, encrypted, SSL-only, retained; uploads expire after 1 day, paint after 3; CORS on uploads and paint with localhost and the distribution origin), the CloudFront distribution (OAC) in front of the frontend bucket (`self.distribution`), the queues `<prefix>-paint`, `-guide-creation` and `-result`, each with a `-dlq` queue, the one shared Lambda log group (`self.log_group`, one month retention, retained, no fixed name; see "Shared Lambda log group"), an explicit log group for the static seed deployment helper (one month retention, retained, no fixed name), and one output per table, bucket and main queue name plus the distribution domain name and ID |
 | `monitoring_stack.py` | `MonitoringStack(scope, id, *, name_prefix, paint_queue, dead_letter_queues, lambda_functions, log_group)`: ten CloudWatch alarms and nothing else (no SNS topic, no alarm or OK actions). See "Monitoring stack" |
 | `access_logs.py` | `enable_access_logs(scope, stage)`: gives an HTTP or WebSocket stage JSON access logs (request ID, IP, time, route key, status, error message) in a new log group with 30-day retention. Used by `ApiStack` and `WebSocketApiStack`. See "Access logs" |
-| `frontend_stack.py` | `FrontendStack(scope, id, *, frontend_bucket, distribution, frontend_dist_path)`: one `BucketDeployment` of the built frontend (`frontend/dist`) into the frontend bucket with a `/*` invalidation of the distribution. See "Frontend hosting and deploy" |
+| `frontend_stack.py` | `FrontendStack(scope, id, *, frontend_bucket, distribution, frontend_dist_path)`: one `BucketDeployment` of the built frontend (`frontend/dist`) into the frontend bucket with a `/*` invalidation of the distribution; the deployment helper writes to its own log group (one month retention, retained, no fixed name). See "Frontend hosting and deploy" |
 | `assets/` | The seed files of the static bucket: `prompts/paint_images_prompt.txt`, `prompts/miniature-photo-to-rgb-prompt.md` and `vallejo/vallejo_colors.csv`. Copied byte for byte, see "Seed of the static bucket" |
 | `cdk.json` | `"app": "python app.py"`, the context value `"stage": "dev"` and the default feature flags written by `cdk init` |
 | `requirements.txt` | Exact pins of `aws-cdk-lib` and `constructs` |
 | `requirements-dev.txt` | `-r requirements.txt`, `pytest` and `cdk-nag==3.1.0`. Reverify the CDK Nag validation plugin when changing the CDK library or CLI pin |
 | `pytest.ini` | `pythonpath = .` so `pytest infra/tests` works from the repository root |
-| `tests/` | `test_stage_config.py`; `test_foundation_stack.py` (assertions on the synthesised template: table, buckets, queues, distribution, outputs, names); `test_frontend_stack.py` (the deployment, its target and invalidation, a missing build folder); `test_python_lambda.py` (the construct, the bundling helper with `subprocess.run` faked, and the asset hash); `test_api_stack.py` (routes, authorizer, CORS, stage and its access logs, environment and role statements of the three functions); `test_websocket_api_stack.py` (routes, no authorizer, stage and its access logs, environment and role statements of the two functions); `test_pipeline_stack.py` (event sources, timeouts, environment, role statements, Bedrock ARNs, secret handling); `test_monitoring_stack.py` (the ten alarms, their names, dimensions and thresholds, no actions); `test_app.py` |
+| `tests/` | `test_stage_config.py`; `test_foundation_stack.py` (assertions on the synthesised template: table, buckets, queues, distribution, helper log group, outputs, names); `test_frontend_stack.py` (the deployment, its target and invalidation, the helper log group, a missing build folder); `test_python_lambda.py` (the construct, the bundling helper with `subprocess.run` faked, and the asset hash); `test_api_stack.py` (routes, authorizer, CORS, stage and its access logs, environment and role statements of the three functions); `test_websocket_api_stack.py` (routes, no authorizer, stage and its access logs, environment and role statements of the two functions); `test_pipeline_stack.py` (event sources, timeouts, environment, role statements, Bedrock ARNs, secret handling); `test_monitoring_stack.py` (the ten alarms, their names, dimensions and thresholds, no actions); `test_app.py` |
 
 ### Seed of the static bucket
 
@@ -47,7 +47,8 @@ Each class lives in its own module.
 `BucketDeployment`. The folder is copied to the bucket root with no key prefix, so the keys are
 `prompts/paint_images_prompt.txt`, `prompts/miniature-photo-to-rgb-prompt.md` and
 `vallejo/vallejo_colors.csv`, the ones the backend reads. The deployment adds a helper Lambda, role
-and layer to the stack.
+and layer to the stack. The helper has an explicit log group (one month, retained, no fixed name),
+so no CDK-managed 731-day group is created for it.
 
 - `.gitattributes` marks `infra/assets/** -text`. Without it Git would turn the CRLF line endings
   of the CSV into LF on commit, and the bucket copy would no longer match the original. Do not
@@ -184,10 +185,16 @@ log-based alarms, so it still holds ten alarms.
 
 The old per-function groups (`/aws/lambda/<function name>`, created by Lambda on first invoke) are
 no longer managed by the stack once the functions log to the shared group. They stay in the
-account until story #149 cleans them up. The handlers do not read `LOG_LEVEL` yet; the shared
+account until story #149 cleans them up (see below for the two helper groups). The handlers do not read `LOG_LEVEL` yet; the shared
 `miniature_logging` package is bundled into every asset, and the handlers adopt it in later
-stories (#144, #145). In a real synth the CDK-managed log groups of the BucketDeployment helper
-Lambdas (`FoundationStack`, `FrontendStack`) also appear; they do not belong to `PythonLambda`.
+stories (#144, #145).
+
+The two `BucketDeployment` helper Lambdas (`FoundationStack`, `FrontendStack`) do not belong to
+`PythonLambda`. They used CDK-managed log groups that kept logs for 731 days. Each now has an
+explicit log group of its own (one month, `RETAIN`, no fixed name). The two old 731-day groups are
+expected to stay in the account after the deploy: they are no longer in the template, and the
+`RETAIN` policy keeps them. They need manual cleanup like the per-function groups (#149). This stays
+"expected" until the post-deploy check confirms it.
 
 ## Access logs
 
@@ -246,7 +253,7 @@ The CDK-owned site is a CloudFront distribution in front of the private frontend
   `BucketDeployment` of `frontend/dist` into the frontend bucket that invalidates `/*` on the
   distribution. It has no `name_prefix` (it names no resource) and exports nothing, and
   `FoundationStack` does not depend on it. It adds the deployment's helper Lambda and role to its
-  stack.
+  stack, and an explicit log group for the helper (one month, retained, no fixed name).
 - **`frontend/dist` must exist.** `build_app()` raises `Cannot find asset` when it is missing, there
   is no silent skip. `build_app(context, frontend_dist_path)` takes the folder as a test hook.
 - **Frontend configuration.** The pool ID, client ID, Hosted UI domain and redirect URLs are no longer
