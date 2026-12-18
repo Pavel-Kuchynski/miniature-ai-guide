@@ -1,7 +1,7 @@
 # Shared logging (`miniature_logging`)
 
-Python package with the JSON logging that the Lambda handlers will share. It is not
-bundled into any Lambda yet and no handler uses it (see "Status").
+Python package with the JSON logging that the Lambda handlers will share. It is bundled
+into every Lambda asset by `PythonLambda`, but no handler uses it yet (see "Status").
 
 ## API
 
@@ -73,8 +73,8 @@ their handler migrates.
 
 ## Status
 
-Bundling the package into the Lambdas and migrating the handlers from the `stage` field to `service`
-are follow-ups (#144 and #145). The handler READMEs still describe the `stage` field, which is
+The package is bundled into every Lambda asset (and its content is part of the asset hash).
+Migrating the handlers from the `stage` field to `service` is the follow-up (#144 and #145). The handler READMEs still describe the `stage` field, which is
 correct until then.
 
 ## Tests

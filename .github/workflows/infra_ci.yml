@@ -55,6 +55,7 @@ name: Infra CI
 #                           it shows in the public diff log (the
 #                           OPENAI_API_KEY_SECRET_NAME env var and the
 #                           IAM resource ARN)
+#     - variable LOG_LEVEL (optional)   Lambda log level, INFO when unset
 #   Why a secret: GitHub prints a step's env and with values in the step
 #   header before an ::add-mask:: can take effect, so a variable value
 #   would show in plain text in the public log. Secrets show as ***.
@@ -86,6 +87,7 @@ on:
       - "backend/paint/**"
       - "backend/bedrock/**"
       - "backend/result/**"
+      - "backend/_shared/**"
       - ".github/workflows/infra_ci.yml"
   workflow_dispatch: {}
 
@@ -151,6 +153,7 @@ jobs:
           COGNITO_USER_POOL_ID: eu-west-1_Placeholder
           COGNITO_CLIENT_ID: placeholderclientid
           OPENAI_SECRET_NAME: placeholder-secret-name
+          LOG_LEVEL: INFO
         run: pytest infra/tests
 
       - name: Synthesise the CDK app
@@ -163,6 +166,7 @@ jobs:
           COGNITO_USER_POOL_ID: eu-west-1_Placeholder
           COGNITO_CLIENT_ID: placeholderclientid
           OPENAI_SECRET_NAME: placeholder-secret-name
+          LOG_LEVEL: INFO
         run: cdk synth
 
       - name: Report cdk-nag findings (non-blocking)
@@ -180,6 +184,7 @@ jobs:
           COGNITO_USER_POOL_ID: eu-west-1_Placeholder
           COGNITO_CLIENT_ID: placeholderclientid
           OPENAI_SECRET_NAME: placeholder-secret-name
+          LOG_LEVEL: INFO
         run: cdk synth --quiet --output "${RUNNER_TEMP}/cdk-nag.out"
 
   diff:
@@ -319,4 +324,5 @@ jobs:
           COGNITO_USER_POOL_ID: ${{ vars.COGNITO_USER_POOL_ID }}
           COGNITO_CLIENT_ID: ${{ vars.COGNITO_CLIENT_ID }}
           OPENAI_SECRET_NAME: ${{ vars.OPENAI_SECRET_NAME }}
+          LOG_LEVEL: ${{ vars.LOG_LEVEL }}
         run: cdk diff

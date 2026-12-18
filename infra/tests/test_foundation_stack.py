@@ -321,6 +321,26 @@ def test_static_and_frontend_buckets_have_no_cors(template, name):
     assert "CorsConfiguration" not in bucket["Properties"]
 
 
+def test_stack_has_exactly_one_log_group_for_the_lambdas(template):
+    groups = template.find_resources("AWS::Logs::LogGroup")
+
+    assert len(groups) == 1
+
+
+def test_log_group_keeps_logs_for_one_month_and_is_retained(template):
+    group = next(iter(template.find_resources("AWS::Logs::LogGroup").values()))
+
+    assert group["Properties"]["RetentionInDays"] == 30
+    assert group["DeletionPolicy"] == "Retain"
+    assert group["UpdateReplacePolicy"] == "Retain"
+
+
+def test_log_group_has_no_fixed_name(template):
+    group = next(iter(template.find_resources("AWS::Logs::LogGroup").values()))
+
+    assert "LogGroupName" not in group["Properties"]
+
+
 def test_stack_has_exactly_the_six_queues(template):
     queues = template.find_resources("AWS::SQS::Queue")
 

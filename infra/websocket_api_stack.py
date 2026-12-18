@@ -8,6 +8,7 @@ from aws_cdk import aws_apigatewayv2 as apigatewayv2
 from aws_cdk import aws_apigatewayv2_integrations as integrations
 from aws_cdk import aws_dynamodb as dynamodb
 from aws_cdk import aws_iam as iam
+from aws_cdk import aws_logs as logs
 
 from access_logs import enable_access_logs
 from constructs import Construct
@@ -46,6 +47,8 @@ class WebSocketApiStack(cdk.Stack):
         cognito_user_pool_id: str,
         cognito_client_id: str,
         jobs_table: dynamodb.ITable,
+        log_group: logs.ILogGroup,
+        log_level: str,
         **kwargs: Any,
     ) -> None:
         """Create the stack.
@@ -60,10 +63,15 @@ class WebSocketApiStack(cdk.Stack):
                 `open_connection` accepts, in the `<region>_<id>` form.
             cognito_client_id: App client ID, the `aud` of the ID token.
             jobs_table: The jobs table of the foundation stack.
+            log_group: The shared log group of the foundation stack
+                that all functions write to.
+            log_level: Value of `LOG_LEVEL` for every function.
             **kwargs: Passed on to `cdk.Stack`.
         """
         super().__init__(scope, construct_id, **kwargs)
         self._jobs_table = jobs_table
+        self._log_group = log_group
+        self._log_level = log_level
         # The pool ID starts with the region of the pool, which need
         # not be the region of this stack.
         cognito_region = cognito_user_pool_id.split("_", 1)[0]
@@ -88,6 +96,8 @@ class WebSocketApiStack(cdk.Stack):
         function = PythonLambda(
             self,
             "OpenConnection",
+            log_group=self._log_group,
+            log_level=self._log_level,
             source_dir=BACKEND_DIR / "open_connection",
             environment={
                 "COGNITO_REGION": cognito_region,
@@ -109,6 +119,8 @@ class WebSocketApiStack(cdk.Stack):
         function = PythonLambda(
             self,
             "CloseConnection",
+            log_group=self._log_group,
+            log_level=self._log_level,
             source_dir=BACKEND_DIR / "close_connection",
             environment={
                 "JOBS_TABLE_NAME": self._jobs_table.table_name,

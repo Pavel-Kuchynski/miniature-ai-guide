@@ -56,6 +56,8 @@ def _build_deployed() -> Deployed:
         cognito_user_pool_id=USER_POOL_ID,
         cognito_client_id=CLIENT_ID,
         jobs_table=foundation.jobs_table,
+        log_group=foundation.log_group,
+        log_level="INFO",
         env=env,
     )
     pipeline = PipelineStack(
@@ -71,6 +73,8 @@ def _build_deployed() -> Deployed:
         guide_creation_queue=foundation.guide_creation_queue,
         result_queue=foundation.result_queue,
         web_socket_stage=websocket.stage,
+        log_group=foundation.log_group,
+        log_level="INFO",
         env=env,
     )
     monitoring = MonitoringStack(
@@ -78,6 +82,7 @@ def _build_deployed() -> Deployed:
         "test-monitoring",
         name_prefix=NAME_PREFIX,
         paint_queue=foundation.paint_queue,
+        log_group=foundation.log_group,
         dead_letter_queues={
             attribute.removesuffix("_queue"): getattr(
                 foundation, attribute
@@ -137,6 +142,16 @@ def test_monitoring_stack_has_exactly_ten_alarms(deployed):
     deployed.monitoring_template.resource_count_is(
         "AWS::CloudWatch::Alarm", 10
     )
+
+
+def test_monitoring_stack_keeps_the_shared_log_group_unused(deployed):
+    # Reserved for later log-based alarms: nothing but alarms is created.
+    template = deployed.monitoring_template.to_json()
+
+    assert deployed.monitoring.log_group is deployed.foundation.log_group
+    assert {
+        resource["Type"] for resource in template["Resources"].values()
+    } == {"AWS::CloudWatch::Alarm"}
 
 
 @pytest.mark.parametrize("attribute", QUEUE_ATTRIBUTES)

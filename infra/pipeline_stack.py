@@ -8,6 +8,7 @@ from aws_cdk import aws_apigatewayv2 as apigatewayv2
 from aws_cdk import aws_dynamodb as dynamodb
 from aws_cdk import aws_iam as iam
 from aws_cdk import aws_lambda_event_sources as event_sources
+from aws_cdk import aws_logs as logs
 from aws_cdk import aws_s3 as s3
 from aws_cdk import aws_sqs as sqs
 
@@ -72,6 +73,8 @@ class PipelineStack(cdk.Stack):
         guide_creation_queue: sqs.IQueue,
         result_queue: sqs.IQueue,
         web_socket_stage: apigatewayv2.WebSocketStage,
+        log_group: logs.ILogGroup,
+        log_level: str,
         **kwargs: Any,
     ) -> None:
         """Create the stack.
@@ -91,6 +94,9 @@ class PipelineStack(cdk.Stack):
             result_queue: The queue that triggers `result`.
             web_socket_stage: The stage of the WebSocket API that
                 `result` posts to.
+            log_group: The shared log group of the foundation stack
+                that all functions write to.
+            log_level: Value of `LOG_LEVEL` for every function.
             **kwargs: Passed on to `cdk.Stack`.
         """
         super().__init__(scope, construct_id, **kwargs)
@@ -104,6 +110,8 @@ class PipelineStack(cdk.Stack):
         self._guide_creation_queue = guide_creation_queue
         self._result_queue = result_queue
         self._web_socket_stage = web_socket_stage
+        self._log_group = log_group
+        self._log_level = log_level
         self.paint = self._create_paint()
         self.bedrock = self._create_bedrock()
         self.result = self._create_result()
@@ -113,6 +121,8 @@ class PipelineStack(cdk.Stack):
         function = PythonLambda(
             self,
             "Paint",
+            log_group=self._log_group,
+            log_level=self._log_level,
             source_dir=BACKEND_DIR / "paint",
             timeout_seconds=PAINT_TIMEOUT_SECONDS,
             environment={
@@ -137,6 +147,8 @@ class PipelineStack(cdk.Stack):
         function = PythonLambda(
             self,
             "Bedrock",
+            log_group=self._log_group,
+            log_level=self._log_level,
             source_dir=BACKEND_DIR / "bedrock",
             timeout_seconds=BEDROCK_TIMEOUT_SECONDS,
             environment={
@@ -156,6 +168,8 @@ class PipelineStack(cdk.Stack):
         function = PythonLambda(
             self,
             "Result",
+            log_group=self._log_group,
+            log_level=self._log_level,
             source_dir=BACKEND_DIR / "result",
             timeout_seconds=RESULT_TIMEOUT_SECONDS,
             environment={

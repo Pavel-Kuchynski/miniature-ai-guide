@@ -6,6 +6,7 @@ from typing import Any
 import aws_cdk as cdk
 from aws_cdk import aws_cloudwatch as cloudwatch
 from aws_cdk import aws_lambda as lambda_
+from aws_cdk import aws_logs as logs
 from aws_cdk import aws_sqs as sqs
 
 from constructs import Construct
@@ -38,6 +39,7 @@ class MonitoringStack(cdk.Stack):
         paint_queue: sqs.IQueue,
         dead_letter_queues: Mapping[str, sqs.IQueue],
         lambda_functions: Mapping[str, lambda_.IFunction],
+        log_group: logs.ILogGroup,
         **kwargs: Any,
     ) -> None:
         """Create the stack.
@@ -51,10 +53,15 @@ class MonitoringStack(cdk.Stack):
                 the name goes into the alarm name.
             lambda_functions: The functions to watch for errors and
                 throttles, by short name.
+            log_group: The shared Lambda log group. Nothing uses it
+                yet; it is reserved for later log-based alarms.
             **kwargs: Passed on to `cdk.Stack`.
         """
         super().__init__(scope, construct_id, **kwargs)
         self._name_prefix = name_prefix
+        # Reserved for later log-based alarms (metric filters); no
+        # resource refers to it today.
+        self.log_group = log_group
         for name, queue in dead_letter_queues.items():
             self._create_dlq_alarm(name, queue)
         for name, function in lambda_functions.items():

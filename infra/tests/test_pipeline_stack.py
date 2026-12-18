@@ -62,6 +62,8 @@ def _build_deployed() -> Deployed:
         cognito_user_pool_id=USER_POOL_ID,
         cognito_client_id=CLIENT_ID,
         jobs_table=foundation.jobs_table,
+        log_group=foundation.log_group,
+        log_level="INFO",
         env=env,
     )
     pipeline = PipelineStack(
@@ -77,6 +79,8 @@ def _build_deployed() -> Deployed:
         guide_creation_queue=foundation.guide_creation_queue,
         result_queue=foundation.result_queue,
         web_socket_stage=websocket.stage,
+        log_group=foundation.log_group,
+        log_level="INFO",
         env=env,
     )
     return Deployed(
@@ -214,6 +218,7 @@ def test_paint_environment_holds_the_listed_variables(deployed):
         ),
         "OPENAI_MODEL": OPENAI_MODEL,
         "OPENAI_API_KEY_SECRET_NAME": SECRET_SENTINEL,
+        "LOG_LEVEL": "INFO",
     }
 
 
@@ -234,7 +239,23 @@ def test_bedrock_environment_holds_the_listed_variables(deployed):
             deployed, foundation.result_queue
         ),
         "BEDROCK_MODEL_ID": BEDROCK_MODEL_ID,
+        "LOG_LEVEL": "INFO",
     }
+
+
+def test_stack_creates_no_log_group(deployed):
+    groups = deployed.pipeline_template.find_resources("AWS::Logs::LogGroup")
+
+    assert groups == {}
+
+
+@pytest.mark.parametrize("name", ["paint", "bedrock", "result"])
+def test_function_writes_to_the_shared_log_group(deployed, name):
+    logging_config = _function_properties(deployed, name)["LoggingConfig"]
+
+    assert logging_config["LogGroup"] == _foundation_import(
+        deployed, deployed.foundation.log_group
+    )
 
 
 def test_bedrock_model_id_equals_the_handler_default():
@@ -274,6 +295,7 @@ def test_result_environment_holds_the_listed_variables(deployed):
                 ],
             ]
         },
+        "LOG_LEVEL": "INFO",
     }
 
 
@@ -408,12 +430,9 @@ def _expected_statements(
     deployed: Deployed, name: str
 ) -> list[dict[str, Any]]:
     foundation = deployed.foundation
-    log_group = getattr(deployed.pipeline, name).function.log_group
-    log_group_id = deployed.pipeline.get_logical_id(
-        log_group.node.default_child
-    )
     logs_statement = _allow(
-        LOG_ACTIONS, {"Fn::GetAtt": [log_group_id, "Arn"]}
+        LOG_ACTIONS,
+        _foundation_import(deployed, foundation.log_group, "Arn"),
     )
     table_arn = _foundation_import(deployed, foundation.jobs_table, "Arn")
     paint_bucket_arn = _foundation_import(

@@ -13,6 +13,9 @@ ALLOWED_ORIGIN_SCHEMES = ("http", "https")
 USER_POOL_ID_PATTERN = re.compile(r"[a-z]{2}(?:-[a-z]+)+-\d+_[A-Za-z0-9]+")
 # A Cognito app client ID is letters and digits only.
 CLIENT_ID_PATTERN = re.compile(r"[A-Za-z0-9]+")
+# Strict upper case, the names the Python logging module uses.
+ALLOWED_LOG_LEVELS = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
+DEFAULT_LOG_LEVEL = "INFO"
 
 
 @dataclass(frozen=True)
@@ -25,6 +28,8 @@ class StageConfig:
     API authorizer trusts; the pool ID starts with the pool's region.
     The openai_secret_name is the Secrets Manager name of the OpenAI API
     key secret (a name, never the key itself).
+    The log_level is the level the Lambdas log at; it is one of
+    ALLOWED_LOG_LEVELS and defaults to INFO.
     """
 
     stage: str
@@ -34,6 +39,7 @@ class StageConfig:
     cognito_user_pool_id: str
     cognito_client_id: str
     openai_secret_name: str
+    log_level: str = DEFAULT_LOG_LEVEL
 
 
 def _read_required_variable(name: str) -> str:
@@ -102,6 +108,20 @@ def _read_frontend_origin() -> str:
     return origin
 
 
+def _read_log_level() -> str:
+    """Return LOG_LEVEL, INFO if unset or blank, or raise if invalid."""
+    level = os.environ.get("LOG_LEVEL", "")
+    if not level.strip():
+        return DEFAULT_LOG_LEVEL
+    if level not in ALLOWED_LOG_LEVELS:
+        raise RuntimeError(
+            "Environment variable LOG_LEVEL must be one of "
+            f"{', '.join(ALLOWED_LOG_LEVELS)} (upper case), "
+            f"got {level!r}"
+        )
+    return level
+
+
 def load_stage_config(stage: str | None) -> StageConfig:
     """Build the config for a stage from the process environment.
 
@@ -109,7 +129,8 @@ def load_stage_config(stage: str | None) -> StageConfig:
     frontend origin, the Cognito IDs and the OpenAI secret name are read
     from AWS_ACCOUNT_ID, AWS_REGION, FRONTEND_ORIGIN,
     COGNITO_USER_POOL_ID, COGNITO_CLIENT_ID and OPENAI_SECRET_NAME at
-    call time.
+    call time. The optional LOG_LEVEL is read too (INFO if unset or
+    blank).
 
     Raises:
         ValueError: The stage is not one of ALLOWED_STAGES.
@@ -117,7 +138,8 @@ def load_stage_config(stage: str | None) -> StageConfig:
             not a bare origin (an http or https scheme and a host,
             nothing else), COGNITO_CLIENT_ID is empty or not only
             letters and digits, or COGNITO_USER_POOL_ID is not in the
-            `<region>_<id>` form, or OPENAI_SECRET_NAME is empty.
+            `<region>_<id>` form, OPENAI_SECRET_NAME is empty, or
+            LOG_LEVEL is set but not one of ALLOWED_LOG_LEVELS.
     """
     if stage not in ALLOWED_STAGES:
         raise ValueError(
@@ -132,4 +154,5 @@ def load_stage_config(stage: str | None) -> StageConfig:
         cognito_user_pool_id=_read_user_pool_id(),
         cognito_client_id=_read_client_id(),
         openai_secret_name=_read_non_empty_variable("OPENAI_SECRET_NAME"),
+        log_level=_read_log_level(),
     )

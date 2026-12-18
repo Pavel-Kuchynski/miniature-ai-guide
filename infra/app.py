@@ -58,6 +58,8 @@ def build_app(
         jobs_table=foundation.jobs_table,
         uploads_bucket=foundation.uploads_bucket,
         paint_queue=foundation.paint_queue,
+        log_group=foundation.log_group,
+        log_level=config.log_level,
         env=env,
     )
     api.add_stack_dependency(foundation)
@@ -69,6 +71,8 @@ def build_app(
         cognito_user_pool_id=config.cognito_user_pool_id,
         cognito_client_id=config.cognito_client_id,
         jobs_table=foundation.jobs_table,
+        log_group=foundation.log_group,
+        log_level=config.log_level,
         env=env,
     )
     websocket_api.add_stack_dependency(foundation)
@@ -85,6 +89,8 @@ def build_app(
         guide_creation_queue=foundation.guide_creation_queue,
         result_queue=foundation.result_queue,
         web_socket_stage=websocket_api.stage,
+        log_group=foundation.log_group,
+        log_level=config.log_level,
         env=env,
     )
     pipeline.add_stack_dependency(foundation)
@@ -105,6 +111,7 @@ def build_app(
         f"{name_prefix}-monitoring",
         name_prefix=name_prefix,
         paint_queue=foundation.paint_queue,
+        log_group=foundation.log_group,
         dead_letter_queues={
             "paint": foundation.paint_queue.dead_letter_queue.queue,
             "guide_creation": (
