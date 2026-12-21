@@ -35,12 +35,12 @@ from PIL import Image, ImageOps
 from job_not_found_error import JobNotFoundError
 from job_record import JobRecord
 from job_status import JobStatus
-from logging_config import UNKNOWN, StructuredLoggerAdapter, configure_logger
+from miniature_logging import UNKNOWN, StructuredLoggerAdapter, configure_logger
 
 if TYPE_CHECKING:
     from mypy_boto3_s3 import S3Client
 
-logger = configure_logger(__name__)
+logger = configure_logger("paint")
 
 PAINTED_IMAGE_KEY_TEMPLATE = "painted_images/{job_id}/image_{index}.png"
 # SQS error codes that a retry cannot fix: the guide-creation queue is gone or this Lambda

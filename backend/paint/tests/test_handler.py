@@ -1457,13 +1457,13 @@ class TestLambdaHandler:
         assert item["jobStatus"]["S"] == JobStatus.FAILED
 
     @staticmethod
-    def _error_records(caplog: pytest.LogCaptureFixture) -> list[logging.LogRecord]:
+    def _error_records(log_records: list[logging.LogRecord]) -> list[logging.LogRecord]:
         """Return the ERROR-level log records captured during the test, in emission order."""
-        return [record for record in caplog.records if record.levelno == logging.ERROR]
+        return [record for record in log_records if record.levelno == logging.ERROR]
 
     @mock_aws
     def test_dynamodb_update_painted_failure_is_logged_and_reraised(
-        self, env_vars: dict, caplog: pytest.LogCaptureFixture
+        self, env_vars: dict, log_records: list[logging.LogRecord]
     ) -> None:
         """A failed PAINTED write is logged at update_status_painted_error, skips notify and re-raises for SQS retry."""
         dynamodb = boto3.client("dynamodb")
@@ -1499,7 +1499,7 @@ class TestLambdaHandler:
         assert item["jobStatus"]["S"] == JobStatus.FAILED
         mock_notify.assert_not_called()
 
-        [record] = self._error_records(caplog)
+        [record] = self._error_records(log_records)
         assert record.getMessage().startswith("Failed to update job status to PAINTED")
         assert record.stage == "update_status_painted_error"
         assert record.jobId == JOB_ID
@@ -1507,7 +1507,7 @@ class TestLambdaHandler:
 
     @mock_aws
     def test_transient_notify_failure_is_reraised_and_job_stays_painted(
-        self, env_vars: dict, caplog: pytest.LogCaptureFixture
+        self, env_vars: dict, log_records: list[logging.LogRecord]
     ) -> None:
         """A transient SQS failure after PAINTED is logged at notify_error and re-raised so SQS retries."""
         dynamodb = boto3.client("dynamodb")
@@ -1537,7 +1537,7 @@ class TestLambdaHandler:
         assert item["jobStatus"]["S"] == JobStatus.PAINTED
         mock_report.assert_not_called()
 
-        [record] = self._error_records(caplog)
+        [record] = self._error_records(log_records)
         assert record.getMessage().startswith("Failed to send guide creation notification")
         assert record.stage == "notify_error"
         assert record.jobId == JOB_ID
@@ -1641,7 +1641,7 @@ class TestLambdaHandler:
 
     @mock_aws
     def test_failed_image_ready_send_is_logged_and_swallowed(
-        self, env_vars: dict, caplog: pytest.LogCaptureFixture
+        self, env_vars: dict, log_records: list[logging.LogRecord]
     ) -> None:
         """A failed image-ready send is logged at notify_image_ready_error and the job stays PAINTED."""
         dynamodb = boto3.client("dynamodb")
@@ -1667,7 +1667,7 @@ class TestLambdaHandler:
         item = dynamodb.get_item(TableName=TABLE_NAME, Key={"jobId": {"S": JOB_ID}})["Item"]
         assert item["jobStatus"]["S"] == JobStatus.PAINTED
         assert _queue_bodies(guide_url) == [{"jobId": JOB_ID}]
-        [record] = self._error_records(caplog)
+        [record] = self._error_records(log_records)
         assert record.getMessage().startswith("Failed to send image-ready notification")
         assert record.stage == "notify_image_ready_error"
         assert record.jobId == JOB_ID
@@ -1675,7 +1675,7 @@ class TestLambdaHandler:
 
     @mock_aws
     def test_connection_error_on_image_ready_send_is_swallowed(
-        self, env_vars: dict, caplog: pytest.LogCaptureFixture
+        self, env_vars: dict, log_records: list[logging.LogRecord]
     ) -> None:
         """A connection-level error on the image-ready send is logged and not raised."""
         dynamodb = boto3.client("dynamodb")
@@ -1697,12 +1697,12 @@ class TestLambdaHandler:
         ):
             lambda_handler(_make_sqs_event(JOB_ID), None)
 
-        stages = [getattr(r, "stage", None) for r in caplog.records]
+        stages = [getattr(r, "stage", None) for r in log_records]
         assert "notify_image_ready_error" in stages
 
     @mock_aws
     def test_missing_result_queue_env_var_on_image_ready_is_swallowed(
-        self, env_vars: dict, caplog: pytest.LogCaptureFixture
+        self, env_vars: dict, log_records: list[logging.LogRecord]
     ) -> None:
         """An unset RESULT_QUEUE_URL does not raise out of the handler; it is logged and the job stays PAINTED."""
         dynamodb = boto3.client("dynamodb")
@@ -1725,7 +1725,7 @@ class TestLambdaHandler:
         item = dynamodb.get_item(TableName=TABLE_NAME, Key={"jobId": {"S": JOB_ID}})["Item"]
         assert item["jobStatus"]["S"] == JobStatus.PAINTED
         assert _queue_bodies(guide_url) == [{"jobId": JOB_ID}]
-        [record] = self._error_records(caplog)
+        [record] = self._error_records(log_records)
         assert record.stage == "notify_image_ready_error"
         assert record.jobId == JOB_ID
 
@@ -1775,7 +1775,7 @@ class TestLambdaHandler:
 
     @mock_aws
     def test_failed_status_update_failure_is_logged(
-        self, env_vars: dict, caplog: pytest.LogCaptureFixture
+        self, env_vars: dict, log_records: list[logging.LogRecord]
     ) -> None:
         """If the FAILED write itself fails, it is logged at update_status_failed_error and the job stays IN_PROGRESS."""
         dynamodb = boto3.client("dynamodb")
@@ -1806,7 +1806,7 @@ class TestLambdaHandler:
         item = dynamodb.get_item(TableName=TABLE_NAME, Key={"jobId": {"S": JOB_ID}})["Item"]
         assert item["jobStatus"]["S"] == JobStatus.IN_PROGRESS
 
-        paint_error, update_error = self._error_records(caplog)
+        paint_error, update_error = self._error_records(log_records)
         assert paint_error.getMessage().startswith("Failed to paint images")
         assert paint_error.stage == "paint_error"
         assert update_error.getMessage().startswith("Failed to update job status to FAILED")
@@ -1844,7 +1844,7 @@ class TestLambdaHandler:
 
     @mock_aws
     def test_failure_notification_error_is_logged_without_raising(
-        self, env_vars: dict, caplog: pytest.LogCaptureFixture
+        self, env_vars: dict, log_records: list[logging.LogRecord]
     ) -> None:
         """If the result queue send fails, it is logged at notify_result_error."""
         dynamodb = boto3.client("dynamodb")
@@ -1861,7 +1861,7 @@ class TestLambdaHandler:
 
         item = dynamodb.get_item(TableName=TABLE_NAME, Key={"jobId": {"S": JOB_ID}})["Item"]
         assert item["jobStatus"]["S"] == JobStatus.FAILED
-        stages = [getattr(r, "stage", None) for r in caplog.records]
+        stages = [getattr(r, "stage", None) for r in log_records]
         assert "notify_result_error" in stages
 
 
@@ -1914,7 +1914,7 @@ class TestLambdaRedelivery:
 
     @mock_aws
     def test_painted_job_redelivery_swallows_failed_image_ready_send(
-        self, env_vars: dict, caplog: pytest.LogCaptureFixture
+        self, env_vars: dict, log_records: list[logging.LogRecord]
     ) -> None:
         """On redelivery a failed image-ready send is logged and swallowed; the guide message is still sent."""
         dynamodb = boto3.client("dynamodb")
@@ -1934,7 +1934,7 @@ class TestLambdaRedelivery:
 
         assert self._queue_bodies(guide_url) == [{"jobId": JOB_ID}]
         assert self._job_status(dynamodb) == JobStatus.PAINTED
-        stages = [getattr(r, "stage", None) for r in caplog.records]
+        stages = [getattr(r, "stage", None) for r in log_records]
         assert "notify_image_ready_error" in stages
 
     @mock_aws

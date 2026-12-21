@@ -15,9 +15,7 @@ Each class lives in its own module (same layout as `backend/paint`). The Lambda 
 |---|---|
 | `handler.py` | `lambda_handler`, caller identity, request parsing, AWS helpers, response builders |
 | `job_status.py` | `JobStatus` enum (`UPLOADED`, `IN_PROGRESS`) |
-| `json_formatter.py` | `JSONFormatter` and the `UNKNOWN` placeholder |
-| `structured_logger_adapter.py` | `StructuredLoggerAdapter` |
-| `logging_config.py` | `configure_logger` (re-exports the two logging classes) |
+| `miniature_logging` (from `backend/_shared`) | `configure_logger`, `StructuredLoggerAdapter`, `JSONFormatter`; bundled into the Lambda asset |
 
 boto3 clients come from a cached `_get_client(service_name)` factory, so warm invocations
 reuse them. Tests reset it with `_get_client.cache_clear()`.
@@ -286,7 +284,7 @@ Undoes `update_job_item` after the SQS send fails, so the job does not get stuck
 - Sets `jobStatus` back to `UPLOADED` and refreshes `updatedAt`, conditional on `jobStatus = IN_PROGRESS`, so it never overwrites a status another writer set in the meantime.
 - Removes `instruction` only when this request stored one, so a retry without an instruction does not reuse it. An instruction it did not write is left alone.
 - Raises `botocore.exceptions.ClientError` (including `ConditionalCheckFailedException`), `botocore.exceptions.BotoCoreError`, and `KeyError` for a missing `JOBS_TABLE_NAME`.
-- `lambda_handler` calls it through `_release_job`, which never raises. A lost condition is logged as a warning (stage `revert_status`). Any other `ClientError`, any `BotoCoreError`, or a missing variable is logged with stage `revert_status_error`, the job stays `IN_PROGRESS`, and the original `500` is returned unchanged.
+- `lambda_handler` calls it through `_release_job`, which never raises. A lost condition is logged as a warning ("Job is no longer IN_PROGRESS; leaving its status unchanged"). Any other `ClientError`, any `BotoCoreError`, or a missing variable is logged as an error ("Failed to revert job to UPLOADED; job stays IN_PROGRESS", "Transport failure reverting job to UPLOADED; job stays IN_PROGRESS" or "Server misconfiguration: missing environment variable ..."), the job stays `IN_PROGRESS`, and the original `500` is returned unchanged.
 
 ### Why an ambiguous SQS timeout is reverted
 
@@ -303,15 +301,18 @@ job is no longer `IN_PROGRESS`.
   the write may have been applied. The handler returns `500` and does not revert, because a
   revert conditional only on `IN_PROGRESS` could undo a state a concurrent request has since won.
   In that case the job can stay `IN_PROGRESS` with no paint message, and retries return `409`.
-  Manual cleanup is needed until a reconciliation step exists. The `update_status` stage log
-  line is the signal.
+  Manual cleanup is needed until a reconciliation step exists. The "DynamoDB update failed with a transport error; job state is unknown"
+  log line is the signal.
 - **Jobs created before ownership was recorded** have no `userId`. They are treated as not
   owned (`404`) and cannot be started. They need a data migration if they must stay usable.
 
 ## Logging
 
-Every log line is one JSON object with `timestamp`, `level`, `jobId`, `stage` and `message`,
-plus `exception` (traceback) for caught AWS failures. Stages: `authenticate`, `parse_input`,
+Logging uses the shared `miniature_logging` package (`configure_logger("start_job")`). Every log
+line is one JSON object with `timestamp`, `level`, `service`, `jobId` and `message`, plus
+`exception` (traceback) for caught AWS failures. `jobId` is `unknown` only before a job id is
+known (the `401` and `400` rejections). The shared formatter does not print `stage`; the handler
+still sets it on each record (`extra`), so it is not in the JSON line. Stages: `authenticate`, `parse_input`,
 `orchestrate`, `get_status`, `list_images`, `validate_images`, `update_status`,
 `trigger_creation`, `revert_status`, `revert_status_error`, `complete`. Client-caused
 rejections (`401`, `400`, `404`, `409`, `422`) are logged at `WARNING`; AWS and configuration

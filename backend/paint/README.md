@@ -11,8 +11,8 @@ and tells the client through the result queue.
 
 ## Module layout
 
-Each class lives in its own module. `handler.py` imports the job classes and
-`logging_config.py` re-exports the logging classes, so existing imports keep working.
+Each class lives in its own module. Logging comes from the shared `miniature_logging`
+package (`backend/_shared`), which is bundled into the Lambda asset.
 
 | Module | Contents |
 |---|---|
@@ -20,9 +20,6 @@ Each class lives in its own module. `handler.py` imports the job classes and
 | `job_status.py` | `JobStatus` enum |
 | `job_record.py` | `JobRecord` dataclass |
 | `job_not_found_error.py` | `JobNotFoundError` exception |
-| `json_formatter.py` | `JSONFormatter` and the `UNKNOWN` placeholder |
-| `structured_logger_adapter.py` | `StructuredLoggerAdapter` |
-| `logging_config.py` | `configure_logger` (re-exports `UNKNOWN` and the two logging classes) |
 
 ## Environment variables
 
@@ -62,7 +59,7 @@ Entry point triggered by SQS. The job's status decides the path.
 3. **Check for a stored image** via `_painted_image_exists(job_id)`, a `HeadObject` on
    `PAINT_BUCKET_NAME/painted_images/<jobId>/image_0.png`. If the image is already there, an
    earlier invocation paid for OpenAI and failed before the PAINTED write. Skip step 4 and go to
-   step 5 (stage `skip_paint`). Any S3 error other than "not found" propagates and SQS retries.
+   step 5 (log message "Painted image already stored; skipping OpenAI call"). Any S3 error other than "not found" propagates and SQS retries.
 4. **Paint the reference image** in `_paint_reference_image(job_id, instruction)`:
    - **Download** the reference image from `UPLOAD_BUCKET_NAME` via `download_reference_image(job_id)`,
      which returns the image as `bytes`. Only the first object under the job prefix is used;
@@ -158,7 +155,7 @@ which keeps an in-memory cache of `(api_key, time.monotonic() at fetch)` per sec
 - Failed Secrets Manager reads (and malformed secrets) raise before anything is stored, so
   errors are never cached.
 - `generate_painted_images` refreshes the key on demand. On `openai.AuthenticationError`
-  or `openai.PermissionDeniedError` only, it logs a warning with `stage=refresh_api_key`
+  or `openai.PermissionDeniedError` only, it logs a warning tagged `refresh_api_key`
   (the exception class name only, never the key), calls `_get_openai_api_key(...,
   force_refresh=True)`, rebuilds the `OpenAI` client, and resends the request exactly once.
   The retry wraps the same resized PNG bytes in fresh buffers, because the SDK consumes them.
@@ -189,14 +186,19 @@ A later redelivery then takes the stored-image or repaint path described above.
 
 ## Errors and logs
 
-All logging is JSON with `timestamp`, `level`, `jobId`, `stage` and `message`. Failure logs
-also include an `exception` field with the formatted traceback. The per-call `stage` on each
-log line identifies the failing step. Examples are `paint_error`, `update_status_painted_error`,
-`notify_error`, `notify_result_error` and `notify_image_ready_error`. A rejected OpenAI key logs a `refresh_api_key` warning
-before the single retry. The value `unknown` is used for `jobId` or `stage` when a record has
-no such context (for example when the SQS message cannot be parsed).
+All logging is one JSON line per record, written by the shared `miniature_logging` package
+(`configure_logger("paint")`). Fields: `timestamp`, `level`, `service` (always `paint`), `jobId`,
+`message`, and `exception` (the formatted traceback, failure logs only). `jobId` is `unknown`
+when a record has no job id (for example when the SQS message cannot be parsed, or in helpers
+that run without a job such as the prompt and API key fetches). Many records also carry a
+per-call `stage` attribute that identifies the failing step, but the shared formatter does not
+print it, so it is not part of the JSON line. Examples are `paint_error`,
+`update_status_painted_error`, `notify_error`, `notify_result_error` and
+`notify_image_ready_error`. A rejected OpenAI key logs a `refresh_api_key` warning before the
+single retry. `LOG_LEVEL` sets the level (default `INFO`).
 
-Stages: `parse_input`, `get_job_status`, `validate_status`, `redelivery`, `skip_paint`,
+Stage values (record attribute, not in the JSON line): `parse_input`, `get_job_status`,
+`validate_status`, `redelivery`, `skip_paint`,
 `paint_error`, `update_status_painted_error`, `update_status_failed_error`, `notify_error`,
 `notify_result_error`, `notify_image_ready_error`, `complete`.
 

@@ -35,6 +35,7 @@ from handler import (
     trigger_guide_creation,
     update_job_item,
 )
+from miniature_logging import JSONFormatter
 
 BUCKET_NAME = "test-upload-bucket"
 TABLE_NAME = "test-jobs-table"
@@ -836,7 +837,7 @@ class TestLambdaHandlerTriggerFailure:
 
     @mock_aws
     def test_revert_failure_is_logged_and_original_500_returned(
-        self, caplog: pytest.LogCaptureFixture
+        self, log_records: list[logging.LogRecord]
     ) -> None:
         self._arrange_uploaded_job()
         env = {
@@ -853,7 +854,6 @@ class TestLambdaHandlerTriggerFailure:
             patch.dict(os.environ, env),
             patch("handler.trigger_guide_creation", side_effect=self.SQS_ERROR),
             patch("handler.revert_job_item", side_effect=revert_error),
-            caplog.at_level(logging.ERROR, logger="handler"),
         ):
             response = lambda_handler(
                 with_rest_claims({"pathParameters": {"jobId": JOB_ID}}), None
@@ -861,14 +861,14 @@ class TestLambdaHandlerTriggerFailure:
 
         assert response["statusCode"] == 500
         assert json.loads(response["body"])["message"] == "Failed to trigger guide creation."
-        revert_records = [r for r in caplog.records if r.stage == "revert_status_error"]
+        revert_records = [r for r in log_records if r.stage == "revert_status_error"]
         assert len(revert_records) == 1
         assert revert_records[0].jobId == JOB_ID
         assert revert_records[0].exc_info is not None
 
     @mock_aws
     def test_revert_skipped_when_job_already_moved_on(
-        self, caplog: pytest.LogCaptureFixture
+        self, log_records: list[logging.LogRecord]
     ) -> None:
         """If another writer changed the status, the revert loses and logs a warning."""
         dynamodb = self._arrange_uploaded_job()
@@ -891,7 +891,6 @@ class TestLambdaHandlerTriggerFailure:
         with (
             patch.dict(os.environ, env),
             patch("handler.trigger_guide_creation", side_effect=_fail_after_status_moves_on),
-            caplog.at_level(logging.WARNING, logger="handler"),
         ):
             response = lambda_handler(
                 with_rest_claims({"pathParameters": {"jobId": JOB_ID}}), None
@@ -899,7 +898,7 @@ class TestLambdaHandlerTriggerFailure:
 
         assert response["statusCode"] == 500
         assert _get_job_item(dynamodb)["jobStatus"]["S"] == "FAILED"
-        [warning] = [r for r in caplog.records if r.levelno == logging.WARNING]
+        [warning] = [r for r in log_records if r.levelno == logging.WARNING]
         assert warning.stage == "revert_status"
 
     @mock_aws
@@ -943,7 +942,7 @@ class TestLambdaHandlerTriggerFailure:
 
     @mock_aws
     def test_revert_transport_failure_is_logged_and_original_500_returned(
-        self, caplog: pytest.LogCaptureFixture
+        self, log_records: list[logging.LogRecord]
     ) -> None:
         """A transport failure during the revert is logged and never replaces the 500."""
         self._arrange_uploaded_job()
@@ -958,7 +957,6 @@ class TestLambdaHandlerTriggerFailure:
             patch.dict(os.environ, env),
             patch("handler.trigger_guide_creation", side_effect=self.SQS_ERROR),
             patch("handler.revert_job_item", side_effect=revert_error),
-            caplog.at_level(logging.ERROR, logger="handler"),
         ):
             response = lambda_handler(
                 with_rest_claims({"pathParameters": {"jobId": JOB_ID}}), None
@@ -966,7 +964,7 @@ class TestLambdaHandlerTriggerFailure:
 
         assert response["statusCode"] == 500
         assert json.loads(response["body"])["message"] == "Failed to trigger guide creation."
-        revert_records = [r for r in caplog.records if r.stage == "revert_status_error"]
+        revert_records = [r for r in log_records if r.stage == "revert_status_error"]
         assert len(revert_records) == 1
         assert revert_records[0].jobId == JOB_ID
         assert revert_records[0].exc_info is not None
@@ -1010,7 +1008,7 @@ class TestLambdaHandlerExceptions:
             assert "Failed to check job status" in body["message"]
 
     def test_client_error_is_logged_with_traceback_and_not_leaked(
-        self, env_vars, caplog: pytest.LogCaptureFixture
+        self, env_vars, log_records: list[logging.LogRecord]
     ) -> None:
         """AWS failure details go to the log record only, never into the response body."""
         event = with_rest_claims({"pathParameters": {"jobId": JOB_ID}})
@@ -1022,11 +1020,10 @@ class TestLambdaHandlerExceptions:
         with (
             patch.dict(os.environ, env_vars),
             patch("handler.get_owned_job_status", side_effect=error),
-            caplog.at_level(logging.ERROR, logger="handler"),
         ):
             response = lambda_handler(event, None)
 
-        [record] = [r for r in caplog.records if r.levelno == logging.ERROR]
+        [record] = [r for r in log_records if r.levelno == logging.ERROR]
         assert record.stage == "get_status"
         assert record.jobId == JOB_ID
         assert record.exc_info is not None
@@ -1323,7 +1320,7 @@ class TestLambdaHandlerExceptions:
             assert "SQS queue URL" in body["message"]
 
     def test_transport_error_on_get_job_status_returns_500_without_leaking_details(
-        self, env_vars, caplog: pytest.LogCaptureFixture
+        self, env_vars, log_records: list[logging.LogRecord]
     ) -> None:
         """A timed-out DynamoDB read is a 500 with a fixed message; the endpoint stays in logs."""
         event = with_rest_claims({"pathParameters": {"jobId": JOB_ID}})
@@ -1332,7 +1329,6 @@ class TestLambdaHandlerExceptions:
         with (
             patch.dict(os.environ, env_vars),
             patch("handler.get_owned_job_status", side_effect=timeout),
-            caplog.at_level(logging.ERROR, logger="handler"),
         ):
             response = lambda_handler(event, None)
 
@@ -1342,7 +1338,7 @@ class TestLambdaHandlerExceptions:
             "message": "Failed to check job status.",
         }
         assert "amazonaws.com" not in response["body"]
-        [record] = [r for r in caplog.records if r.levelno == logging.ERROR]
+        [record] = [r for r in log_records if r.levelno == logging.ERROR]
         assert record.stage == "get_status"
         assert record.exc_info is not None
 
@@ -1390,7 +1386,7 @@ class TestLambdaHandlerExceptions:
 
     @mock_aws
     def test_race_condition_on_update_job_returns_409_without_sqs_message(
-        self, caplog: pytest.LogCaptureFixture
+        self, log_records: list[logging.LogRecord]
     ) -> None:
         """A lost conditional write must not send a second paint message."""
         event = with_rest_claims({"pathParameters": {"jobId": JOB_ID}})
@@ -1445,8 +1441,7 @@ class TestLambdaHandlerExceptions:
                 "UpdateItem",
             )
 
-            with caplog.at_level(logging.WARNING, logger="handler"):
-                response_result = lambda_handler(event, None)
+            response_result = lambda_handler(event, None)
 
         assert response_result["statusCode"] == 409
         body = json.loads(response_result["body"])
@@ -1456,7 +1451,7 @@ class TestLambdaHandlerExceptions:
         }
         messages = sqs.receive_message(QueueUrl=queue_url)
         assert "Messages" not in messages
-        [record] = [r for r in caplog.records if r.levelno == logging.WARNING]
+        [record] = [r for r in log_records if r.levelno == logging.WARNING]
         assert record.stage == "update_status"
         assert record.jobId == JOB_ID
 
@@ -1830,7 +1825,7 @@ class TestLambdaHandlerAuthorization:
 
     @mock_aws
     def test_client_caused_422_is_logged_as_warning_not_error(
-        self, caplog: pytest.LogCaptureFixture
+        self, log_records: list[logging.LogRecord]
     ) -> None:
         """A wrong image count is the caller's fault, so it must not raise an ERROR alert."""
         _, queue_url = _arrange_job_in_aws(image_count=2)
@@ -1838,14 +1833,56 @@ class TestLambdaHandlerAuthorization:
 
         with (
             patch.dict(os.environ, _env_for_queue(queue_url)),
-            caplog.at_level(logging.INFO, logger="handler"),
         ):
             result = lambda_handler(event, None)
 
         assert result["statusCode"] == 422
-        assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
+        assert not [r for r in log_records if r.levelno >= logging.ERROR]
         [warning] = [
-            r for r in caplog.records
+            r for r in log_records
             if r.levelno == logging.WARNING and r.stage == "validate_images"
         ]
         assert warning.jobId == JOB_ID
+
+
+class TestStructuredLogging:
+    """Records carry the shared `service` and the real `jobId`."""
+
+    @mock_aws
+    def test_handler_log_line_is_json_with_service_and_job_id(
+        self, log_records: list[logging.LogRecord]
+    ) -> None:
+        """A handler run emits JSON lines with the shared field set."""
+        _, queue_url = _arrange_job_in_aws()
+        event = with_rest_claims({"pathParameters": {"jobId": JOB_ID}})
+
+        with patch.dict(os.environ, _env_for_queue(queue_url)):
+            result = lambda_handler(event, None)
+
+        lines = [json.loads(JSONFormatter().format(r)) for r in log_records]
+        assert result["statusCode"] == 200
+        assert lines
+        for line in lines:
+            assert set(line) == {"timestamp", "level", "service", "jobId", "message"}
+            assert line["service"] == "start_job"
+            assert line["jobId"] == JOB_ID
+
+    @mock_aws
+    def test_list_uploaded_images_records_carry_real_job_id(
+        self, log_records: list[logging.LogRecord]
+    ) -> None:
+        """The module-level helper passes its own jobId, not `unknown`."""
+        s3 = boto3.client("s3")
+        s3.create_bucket(
+            Bucket=BUCKET_NAME,
+            CreateBucketConfiguration={"LocationConstraint": "eu-central-1"},
+        )
+        s3.put_object(Bucket=BUCKET_NAME, Key=f"uploads/{JOB_ID}/image_0.jpg", Body=b"data")
+
+        with patch.dict(os.environ, {"UPLOAD_BUCKET_NAME": BUCKET_NAME}):
+            list_uploaded_images(JOB_ID)
+
+        assert len(log_records) == 2
+        assert [r.jobId for r in log_records] == [JOB_ID, JOB_ID]
+        assert [r.service for r in log_records] == ["start_job", "start_job"]
+        assert [r.stage for r in log_records] == ["list_images", "list_images"]

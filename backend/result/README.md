@@ -17,7 +17,8 @@ pushes the result to that connection via the API Gateway WebSocket management AP
 | `result_message.py` | `ResultMessage`, frozen dataclass for a parsed queue message |
 | `job_status.py` | `JobStatus` `StrEnum` (`PAINTED`, `COMPLETED`, `FAILED`) |
 | `job_not_found_error.py` | `JobNotFoundError`, raised when the job item does not exist |
-| `json_formatter.py`, `structured_logger_adapter.py`, `logging_config.py` | Structured JSON logging (same as `backend/paint`) |
+
+Logging uses the shared `miniature_logging` package from `backend/_shared` (`configure_logger("result")`), not a local copy.
 
 boto3 clients are cached per execution context (`_get_client`, `_get_management_client`),
 and so is the parsed Vallejo palette (`_load_vallejo_palette`). Tests reset them with
@@ -126,7 +127,7 @@ After three unsuccessful receives, [SQS moves it to the result queue's DLQ](../.
 3. For `PAINTED`, `generate_image_url(job_id)` creates a presigned GET URL (1 hour) for
    `image_0.png` only (returned as `imageUrl`). `result.json` and `result_vallejo.json` are
    neither read nor written, because the colours do not exist yet. A presign error is logged
-   at stage `presign` and re-raised. Continue with step 7.
+   ("Failed to presign image URL") and re-raised. Continue with step 7.
 4. For `COMPLETED`, `store_vallejo_result(job_id)` reads `result.json`, runs
    `find_vallejo_colors` and writes `result_vallejo.json` next to it (the original is kept).
    Three kinds of data failure cannot be fixed by a retry, so the client is sent
