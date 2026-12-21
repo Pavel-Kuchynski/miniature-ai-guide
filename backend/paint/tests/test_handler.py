@@ -85,6 +85,47 @@ def _make_image_bytes(width: int, height: int, fmt: str = "JPEG") -> bytes:
     return buffer.getvalue()
 
 
+def test_job_id_survives_retries_and_warm_invocations(
+    log_records: list[logging.LogRecord], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Correlate nested calls on error, on success and after an invalid message."""
+    monkeypatch.setenv("STATIC_BUCKET_NAME", "test-static")
+    with (
+        patch("handler._get_client") as client,
+        patch("handler.get_job", return_value=JobRecord(JobStatus.IN_PROGRESS, None)),
+        patch("handler._painted_image_exists", return_value=False),
+        patch("handler.download_reference_image", return_value=_make_image_bytes(8, 8)),
+        patch("handler.OpenAI") as api,
+        patch("handler.upload_painted_images"),
+        patch("handler._send_guide_creation", return_value=False),
+        patch("handler.update_job_status"),
+    ):
+        client.return_value.get_object.return_value["Body"].read.return_value = FAKE_PROMPT.encode()
+        secret = "test-only-key-never-log"
+        client.return_value.get_secret_value.return_value = {
+            "SecretString": json.dumps({"OPENAI_API_KEY": secret})
+        }
+        api.return_value.images.edit.side_effect = [
+            _make_api_status_error(AuthenticationError, 401),
+            _make_openai_response(REQUESTED_OUTPUT_COUNT),
+            _make_openai_response(REQUESTED_OUTPUT_COUNT),
+        ]
+        for job_id in ("first", "second"):
+            log_records.clear()
+            lambda_handler(_make_sqs_event(job_id), None)
+            stages = [r.stage for r in log_records]
+            assert {"fetch_prompt", "generate_images", "complete"} <= set(stages)
+            assert stages.count("fetch_secret") == (2 if job_id == "first" else 0)
+            assert stages.count("refresh_api_key") == (1 if job_id == "first" else 0)
+            assert all(secret not in r.getMessage() for r in log_records)
+            assert all(r.jobId == job_id for r in log_records)
+
+    log_records.clear()
+    with pytest.raises(ValueError):
+        lambda_handler({}, None)
+    assert [r.jobId for r in log_records] == ["unknown"]
+
+
 def _make_sqs_event(job_id: str) -> dict:
     """Build a minimal SQS Lambda event containing the given jobId."""
     return {"Records": [{"body": json.dumps({"jobId": job_id})}]}
@@ -614,7 +655,7 @@ class TestGeneratePaintedImages:
             )
             generate_painted_images([_make_image_bytes(8, 8)], FAKE_PROMPT)
 
-        mock_fetch.assert_called_once_with("custom/secret")
+        mock_fetch.assert_called_once_with("custom/secret", job_id="unknown")
         assert mock_openai_class.return_value.images.edit.call_args.kwargs["model"] == (
             "custom-image-model"
         )

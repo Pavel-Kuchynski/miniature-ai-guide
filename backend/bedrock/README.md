@@ -49,8 +49,8 @@ Orchestration only. Each numbered step is a helper in `handler.py`.
    Otherwise `_process_painted_image(job_id)` runs these steps:
    1. `download_painted_image_from_s3(job_id)`: exactly one non-empty `.png` under
       `painted_images/<jobId>/` (`result.json` is ignored).
-   2. `fetch_prompt_from_s3()`: prompt from `STATIC_BUCKET_NAME`.
-   3. `invoke_bedrock(image, prompt)`: Bedrock Converse call with the prompt text and the PNG.
+   2. `fetch_prompt_from_s3(job_id=job_id)`: prompt from `STATIC_BUCKET_NAME`.
+   3. `invoke_bedrock(image, prompt, job_id=job_id)`: Bedrock Converse call with the prompt text and the PNG.
       The raw reply is logged (message "Bedrock response: ...") before validation, for diagnostics.
    4. `parse_model_output(text)`: parses the reply as JSON (a markdown code fence is
       tolerated) and validates `{"colors": [{"detail": "<name>", "paint": "<RRGGBB>"}, ...]}`
@@ -70,8 +70,8 @@ The result notification is sent **before** the `COMPLETED` write so a failed sen
 |---|---|
 | `parse_job_id(event) -> str \| None` | Never raises; returns `None` for any malformed event |
 | `download_painted_image_from_s3(job_id) -> bytes` | `ValueError` (zero or several PNGs), `ClientError`, `KeyError` (`PAINT_BUCKET_NAME`) |
-| `fetch_prompt_from_s3() -> str` | `ClientError`, `KeyError` (`STATIC_BUCKET_NAME`) |
-| `invoke_bedrock(image, prompt) -> str` | `ValueError` (empty reply, invalid numeric setting), `ClientError` |
+| `fetch_prompt_from_s3(job_id=job_id) -> str` | `ClientError`, `KeyError` (`STATIC_BUCKET_NAME`) |
+| `invoke_bedrock(image, prompt, job_id=job_id) -> str` | `ValueError` (empty reply, invalid numeric setting), `ClientError` |
 | `parse_model_output(text) -> dict` | `ValueError` (not JSON, or wrong shape) |
 | `upload_result_to_s3(job_id, result) -> str` | `ClientError`, `KeyError` (`PAINT_BUCKET_NAME`) |
 | `get_job_status(job_id) -> str \| None` | `ClientError`, `KeyError` (`JOBS_TABLE_NAME`) |
@@ -124,8 +124,7 @@ Missing `service` or `jobId` is rendered as `unknown`.
 The `stage` values below are passed as `extra={"stage": ...}` for readers of the code, but the
 shared formatter does not emit a `stage` field. `lambda_handler` wraps the logger in a
 `StructuredLoggerAdapter` carrying `jobId` for the whole invocation; helpers that know the job
-pass `extra={"jobId": job_id}` per call. `fetch_prompt` and `invoke_bedrock` have no job id and
-log `unknown`.
+pass `extra={"jobId": job_id}` per call, including prompt retrieval and model invocation.
 
 Tests capture records with the `log_records` fixture in `tests/conftest.py`, because the shared
 logger has `propagate=False` and `caplog` cannot see it.

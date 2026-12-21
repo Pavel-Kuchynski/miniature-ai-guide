@@ -166,8 +166,11 @@ def download_painted_image_from_s3(job_id: str) -> bytes:
     return response["Body"].read()
 
 
-def fetch_prompt_from_s3() -> str:
+def fetch_prompt_from_s3(*, job_id: str = UNKNOWN) -> str:
     """Read the Bedrock prompt from the static S3 bucket.
+
+    Args:
+        job_id: Job identifier for log correlation.
 
     Returns:
         Prompt text decoded as UTF-8 from `prompts/miniature-photo-to-rgb-prompt.md`.
@@ -183,7 +186,7 @@ def fetch_prompt_from_s3() -> str:
         "Fetching prompt from bucket=%r key=%r",
         bucket_name,
         PROMPT_KEY,
-        extra={"stage": "fetch_prompt"},
+        extra={"jobId": job_id, "stage": "fetch_prompt"},
     )
     response = s3_client.get_object(Bucket=bucket_name, Key=PROMPT_KEY)
     return response["Body"].read().decode("utf-8")
@@ -223,12 +226,13 @@ def _get_model_id() -> str:
     return os.environ.get("BEDROCK_MODEL_ID", "").strip() or DEFAULT_BEDROCK_MODEL_ID
 
 
-def invoke_bedrock(image: bytes, prompt: str) -> str:
+def invoke_bedrock(image: bytes, prompt: str, *, job_id: str = UNKNOWN) -> str:
     """Send the prompt and painted image to Amazon Bedrock via the Converse API.
 
     Args:
         image: PNG bytes of the painted miniature.
         prompt: Prompt text sent alongside the image.
+        job_id: Job identifier for log correlation.
 
     Returns:
         The concatenated text blocks of the model reply.
@@ -246,7 +250,7 @@ def invoke_bedrock(image: bytes, prompt: str) -> str:
     )
     bedrock_client = _get_bedrock_client(read_timeout)
 
-    logger.info("Calling Bedrock model=%r", model_id, extra={"stage": "invoke_bedrock"})
+    logger.info("Calling Bedrock model=%r", model_id, extra={"jobId": job_id, "stage": "invoke_bedrock"})
     response = bedrock_client.converse(
         modelId=model_id,
         messages=[
@@ -541,8 +545,8 @@ def _process_painted_image(job_id: str) -> None:
         KeyError: If `PAINT_BUCKET_NAME` or `STATIC_BUCKET_NAME` is not set.
     """
     image = download_painted_image_from_s3(job_id)
-    prompt = fetch_prompt_from_s3()
-    model_reply = invoke_bedrock(image, prompt)
+    prompt = fetch_prompt_from_s3(job_id=job_id)
+    model_reply = invoke_bedrock(image, prompt, job_id=job_id)
     logger.info(
         "Bedrock response: %s",
         model_reply,
