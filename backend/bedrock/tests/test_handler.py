@@ -44,7 +44,7 @@ from handler import (
     upload_result_to_s3,
 )
 from job_status import JobStatus
-from logging_config import JSONFormatter
+from miniature_logging import JSONFormatter
 
 PAINT_BUCKET = "test-paint-bucket"
 STATIC_BUCKET = "test-static-bucket"
@@ -116,9 +116,9 @@ def _create_table(client: Any, status: str = "PAINTED") -> None:
     )
 
 
-def _records_for_stage(caplog: pytest.LogCaptureFixture, stage: str) -> list[logging.LogRecord]:
+def _records_for_stage(log_records: list[logging.LogRecord], stage: str) -> list[logging.LogRecord]:
     """Return the captured log records whose `stage` extra equals the given stage."""
-    return [record for record in caplog.records if getattr(record, "stage", None) == stage]
+    return [record for record in log_records if getattr(record, "stage", None) == stage]
 
 
 class TestClientFactories:
@@ -675,13 +675,13 @@ class TestReportFailure:
         ],
     )
     def test_send_failure_is_logged_and_swallowed(
-        self, send_error: Exception, caplog: pytest.LogCaptureFixture
+        self, send_error: Exception, log_records: list[logging.LogRecord]
     ) -> None:
         """A failed report must not raise, or it would mask the original processing failure."""
         with patch("handler.notify_result_failure", side_effect=send_error):
             _report_failure(JOB_ID, ValueError("boom"))
 
-        [record] = _records_for_stage(caplog, "report_failure_error")
+        [record] = _records_for_stage(log_records, "report_failure_error")
         assert record.jobId == JOB_ID
         assert record.exc_info is not None
 
@@ -696,33 +696,33 @@ class TestMarkStatusHelpers:
         mock_update.assert_called_once_with(JOB_ID, JobStatus.FAILED)
 
     def test_mark_failed_logs_client_error_with_traceback(
-        self, caplog: pytest.LogCaptureFixture
+        self, log_records: list[logging.LogRecord]
     ) -> None:
         """A DynamoDB failure should be logged at update_status_failed_error with exc_info."""
         with patch("handler.update_job_status", side_effect=_client_error("Throttling")):
             _mark_failed(JOB_ID)
 
-        [record] = _records_for_stage(caplog, "update_status_failed_error")
+        [record] = _records_for_stage(log_records, "update_status_failed_error")
         assert record.getMessage().startswith("Failed to update job status to FAILED")
         assert record.jobId == JOB_ID
         assert record.exc_info is not None
 
     def test_mark_failed_logs_missing_table_env(
-        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+        self, monkeypatch: pytest.MonkeyPatch, log_records: list[logging.LogRecord]
     ) -> None:
         """A missing JOBS_TABLE_NAME should be logged rather than raised from `_mark_failed`."""
         monkeypatch.delenv("JOBS_TABLE_NAME", raising=False)
 
         _mark_failed(JOB_ID)
 
-        assert len(_records_for_stage(caplog, "update_status_failed_error")) == 1
+        assert len(_records_for_stage(log_records, "update_status_failed_error")) == 1
 
-    def test_mark_failed_logs_botocore_error(self, caplog: pytest.LogCaptureFixture) -> None:
+    def test_mark_failed_logs_botocore_error(self, log_records: list[logging.LogRecord]) -> None:
         """A connection-level DynamoDB failure should be logged, not raised, from `_mark_failed`."""
         with patch("handler.update_job_status", side_effect=BotoCoreError()):
             _mark_failed(JOB_ID)
 
-        assert len(_records_for_stage(caplog, "update_status_failed_error")) == 1
+        assert len(_records_for_stage(log_records, "update_status_failed_error")) == 1
 
 
 class TestLambdaHandler:
@@ -748,32 +748,60 @@ class TestLambdaHandler:
         assert calls == ["notify", "COMPLETED"]
 
     def test_success_logs_complete_stage(
-        self, steps: dict, caplog: pytest.LogCaptureFixture
+        self, steps: dict, log_records: list[logging.LogRecord]
     ) -> None:
         """A successful run should end with a `complete` stage log carrying the job id."""
         lambda_handler(_sqs_event(JOB_ID), None)
 
-        [record] = _records_for_stage(caplog, "complete")
+        [record] = _records_for_stage(log_records, "complete")
         assert record.getMessage() == "Successfully completed bedrock job"
         assert record.jobId == JOB_ID
 
-    def test_logs_bedrock_response(self, steps: dict) -> None:
+    def test_logs_bedrock_response(
+        self, steps: dict, log_records: list[logging.LogRecord]
+    ) -> None:
         """The raw Bedrock reply should be logged at stage bedrock_response with the job id."""
-        with patch("handler.logger.handle") as mock_handle:
-            lambda_handler(_sqs_event(JOB_ID), None)
-        logged = [c.args[0] for c in mock_handle.call_args_list]
-        record = next(r for r in logged if r.__dict__.get("stage") == "bedrock_response")
-        assert record.getMessage() == f"Bedrock response: {json.dumps(VALID_RESULT)}"
-        assert record.__dict__["jobId"] == JOB_ID
+        lambda_handler(_sqs_event(JOB_ID), None)
 
-    def test_logs_unparsable_bedrock_response_before_failing(self, steps: dict) -> None:
+        [record] = _records_for_stage(log_records, "bedrock_response")
+        assert record.getMessage() == f"Bedrock response: {json.dumps(VALID_RESULT)}"
+        assert record.jobId == JOB_ID
+
+    def test_logs_unparsable_bedrock_response_before_failing(
+        self, steps: dict, log_records: list[logging.LogRecord]
+    ) -> None:
         """A malformed reply should be logged before the job is marked FAILED."""
         steps["invoke_bedrock"].return_value = "garbage reply"
-        with patch("handler.logger.handle") as mock_handle:
-            lambda_handler(_sqs_event(JOB_ID), None)
-        messages = [c.args[0].getMessage() for c in mock_handle.call_args_list]
-        assert "Bedrock response: garbage reply" in messages
+
+        lambda_handler(_sqs_event(JOB_ID), None)
+
+        [record] = _records_for_stage(log_records, "bedrock_response")
+        assert record.getMessage() == "Bedrock response: garbage reply"
         steps["update_job_status"].assert_called_once_with(JOB_ID, "FAILED")
+
+    def test_handler_log_line_is_json_with_service_and_job_id(
+        self, steps: dict, log_records: list[logging.LogRecord]
+    ) -> None:
+        """A handler log line is one JSON object with the shared field set."""
+        lambda_handler(_sqs_event(JOB_ID), None)
+
+        [record] = _records_for_stage(log_records, "complete")
+        payload = json.loads(JSONFormatter().format(record))
+        assert set(payload) == {"timestamp", "level", "service", "jobId", "message"}
+        assert payload["service"] == "bedrock"
+        assert payload["jobId"] == JOB_ID
+        assert payload["level"] == "INFO"
+        assert payload["message"] == "Successfully completed bedrock job"
+
+    def test_helper_log_record_carries_service_and_job_id(
+        self, steps: dict, log_records: list[logging.LogRecord]
+    ) -> None:
+        """A module-level helper record has the real job id, not `unknown`."""
+        lambda_handler(_sqs_event(JOB_ID), None)
+
+        [record] = _records_for_stage(log_records, "bedrock_response")
+        assert record.service == "bedrock"
+        assert record.jobId == JOB_ID
 
     def test_invalid_job_id_raises_value_error(self, steps: dict) -> None:
         """A message without a usable jobId should raise ValueError before any lookup."""
@@ -782,13 +810,13 @@ class TestLambdaHandler:
         steps["get_job_status"].assert_not_called()
 
     def test_invalid_job_id_logs_parse_input_stage_with_unknown_job(
-        self, steps: dict, caplog: pytest.LogCaptureFixture
+        self, steps: dict, log_records: list[logging.LogRecord]
     ) -> None:
         """A parse failure should be logged at parse_input with jobId `unknown`."""
         with pytest.raises(ValueError):
             lambda_handler({"Records": []}, None)
 
-        [record] = _records_for_stage(caplog, "parse_input")
+        [record] = _records_for_stage(log_records, "parse_input")
         assert record.jobId == "unknown"
 
     def test_unknown_job_raises_value_error(self, steps: dict) -> None:
@@ -799,14 +827,14 @@ class TestLambdaHandler:
         steps["download_painted_image_from_s3"].assert_not_called()
 
     def test_unknown_job_logs_validate_job_stage_with_job_id(
-        self, steps: dict, caplog: pytest.LogCaptureFixture
+        self, steps: dict, log_records: list[logging.LogRecord]
     ) -> None:
         """Per-call stage names should reach the record, with the job id from the adapter."""
         steps["get_job_status"].return_value = None
         with pytest.raises(ValueError):
             lambda_handler(_sqs_event(JOB_ID), None)
 
-        [record] = _records_for_stage(caplog, "validate_job")
+        [record] = _records_for_stage(log_records, "validate_job")
         assert record.getMessage() == "Job not found"
         assert record.jobId == JOB_ID
 
@@ -845,29 +873,30 @@ class TestLambdaHandler:
         steps["notify_result"].assert_not_called()
 
     def test_processing_failure_logs_traceback_at_bedrock_error(
-        self, steps: dict, caplog: pytest.LogCaptureFixture
+        self, steps: dict, log_records: list[logging.LogRecord]
     ) -> None:
         """A processing failure should be logged at bedrock_error with exc_info and the job id."""
         steps["invoke_bedrock"].side_effect = _client_error("ThrottlingException")
 
         lambda_handler(_sqs_event(JOB_ID), None)
 
-        [record] = _records_for_stage(caplog, "bedrock_error")
+        [record] = _records_for_stage(log_records, "bedrock_error")
         assert record.getMessage().startswith("Failed to process painted image")
         assert record.jobId == JOB_ID
         assert record.exc_info is not None
 
     def test_processing_failure_json_line_contains_exception_field(
-        self, steps: dict, caplog: pytest.LogCaptureFixture
+        self, steps: dict, log_records: list[logging.LogRecord]
     ) -> None:
         """The emitted JSON line for a processing failure should include the traceback."""
         steps["invoke_bedrock"].side_effect = _client_error("ThrottlingException")
 
         lambda_handler(_sqs_event(JOB_ID), None)
 
-        [record] = _records_for_stage(caplog, "bedrock_error")
+        [record] = _records_for_stage(log_records, "bedrock_error")
         payload = json.loads(JSONFormatter().format(record))
-        assert payload["stage"] == "bedrock_error"
+        assert payload["service"] == "bedrock"
+        assert payload["jobId"] == JOB_ID
         assert "ThrottlingException" in payload["exception"]
 
     def test_failed_status_update_error_is_swallowed(self, steps: dict) -> None:
@@ -878,7 +907,7 @@ class TestLambdaHandler:
         lambda_handler(_sqs_event(JOB_ID), None)
 
     def test_failed_status_update_error_is_logged_with_traceback(
-        self, steps: dict, caplog: pytest.LogCaptureFixture
+        self, steps: dict, log_records: list[logging.LogRecord]
     ) -> None:
         """A failing FAILED write should be logged at update_status_failed_error with exc_info."""
         steps["invoke_bedrock"].side_effect = ValueError("bad")
@@ -886,7 +915,7 @@ class TestLambdaHandler:
 
         lambda_handler(_sqs_event(JOB_ID), None)
 
-        [record] = _records_for_stage(caplog, "update_status_failed_error")
+        [record] = _records_for_stage(log_records, "update_status_failed_error")
         assert record.jobId == JOB_ID
         assert record.exc_info is not None
 
@@ -901,7 +930,7 @@ class TestLambdaHandler:
         steps["notify_result_failure"].assert_not_called()
 
     def test_notify_failure_is_logged_with_traceback(
-        self, steps: dict, caplog: pytest.LogCaptureFixture
+        self, steps: dict, log_records: list[logging.LogRecord]
     ) -> None:
         """A failed notification should be logged at notify_error with exc_info before re-raising."""
         steps["notify_result"].side_effect = _client_error()
@@ -909,7 +938,7 @@ class TestLambdaHandler:
         with pytest.raises(ClientError):
             lambda_handler(_sqs_event(JOB_ID), None)
 
-        [record] = _records_for_stage(caplog, "notify_error")
+        [record] = _records_for_stage(log_records, "notify_error")
         assert record.getMessage().startswith("Failed to send result notification")
         assert record.jobId == JOB_ID
         assert record.exc_info is not None
@@ -935,7 +964,7 @@ class TestLambdaHandler:
         steps["update_job_status"].assert_called_once_with(JOB_ID, "COMPLETED")
 
     def test_completed_status_update_failure_is_logged_without_success_log(
-        self, steps: dict, caplog: pytest.LogCaptureFixture
+        self, steps: dict, log_records: list[logging.LogRecord]
     ) -> None:
         """A failing COMPLETED write should be logged and must not emit the success log."""
         steps["update_job_status"].side_effect = _client_error()
@@ -943,9 +972,9 @@ class TestLambdaHandler:
         with pytest.raises(ClientError):
             lambda_handler(_sqs_event(JOB_ID), None)
 
-        [record] = _records_for_stage(caplog, "update_status_completed_error")
+        [record] = _records_for_stage(log_records, "update_status_completed_error")
         assert record.exc_info is not None
-        assert _records_for_stage(caplog, "complete") == []
+        assert _records_for_stage(log_records, "complete") == []
 
     def test_processing_failure_reports_failed_to_result_queue(self, steps: dict) -> None:
         """A processing failure should send FAILED with the exception class name to the result queue."""
@@ -959,7 +988,7 @@ class TestLambdaHandler:
         steps["notify_result"].assert_not_called()
 
     def test_processing_failure_does_not_reraise_when_report_fails(
-        self, steps: dict, caplog: pytest.LogCaptureFixture
+        self, steps: dict, log_records: list[logging.LogRecord]
     ) -> None:
         """A failing FAILED report is logged and the message is consumed, not retried."""
         steps["invoke_bedrock"].side_effect = _client_error("ThrottlingException")
@@ -968,7 +997,7 @@ class TestLambdaHandler:
         lambda_handler(_sqs_event(JOB_ID), None)
 
         steps["update_job_status"].assert_called_once_with(JOB_ID, "FAILED")
-        assert len(_records_for_stage(caplog, "report_failure_error")) == 1
+        assert len(_records_for_stage(log_records, "report_failure_error")) == 1
 
     @pytest.mark.parametrize(
         "failing_step",
@@ -1010,13 +1039,13 @@ class TestLambdaHandler:
         steps["notify_result"].assert_called_once_with(JOB_ID)
         steps["update_job_status"].assert_called_once_with(JOB_ID, "COMPLETED")
 
-    def test_existing_result_skip_is_logged(self, steps: dict, caplog: pytest.LogCaptureFixture) -> None:
+    def test_existing_result_skip_is_logged(self, steps: dict, log_records: list[logging.LogRecord]) -> None:
         """Skipping Bedrock on redelivery should be visible in the logs at skip_bedrock."""
         steps["result_exists"].return_value = True
 
         lambda_handler(_sqs_event(JOB_ID), None)
 
-        [record] = _records_for_stage(caplog, "skip_bedrock")
+        [record] = _records_for_stage(log_records, "skip_bedrock")
         assert record.jobId == JOB_ID
 
     def test_completed_job_redelivery_resends_notification_only(self, steps: dict) -> None:

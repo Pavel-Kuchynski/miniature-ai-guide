@@ -9,6 +9,8 @@ message.
 
 import copy
 import json
+import logging
+import sys
 from typing import ClassVar
 from unittest.mock import MagicMock, patch
 
@@ -522,16 +524,17 @@ class TestLambdaHandler:
         image_url.assert_not_called()
         send.assert_not_called()
 
-    def test_acknowledges_painted_job_when_connection_is_gone(self, caplog):
+    def test_acknowledges_painted_job_when_connection_is_gone(self, log_records):
         with patch("handler.get_connection_id", return_value=CONNECTION_ID), patch(
             "handler.generate_image_url", return_value="i"
         ), patch("handler.send_to_connection", return_value=False):
             lambda_handler(_event(self.PAINTED), None)
-        assert [
-            record.stage for record in caplog.records if record.levelname == "WARNING"
-        ] == ["send"]
+        warning_stages = [
+            record.stage for record in log_records if record.levelname == "WARNING"
+        ]
+        assert warning_stages == ["send"]
 
-    def test_reraises_image_presign_errors_for_painted_job(self, caplog):
+    def test_reraises_image_presign_errors_for_painted_job(self, log_records):
         with (
             patch("handler.get_connection_id", return_value=CONNECTION_ID),
             patch(
@@ -542,9 +545,21 @@ class TestLambdaHandler:
         ):
             lambda_handler(_event(self.PAINTED), None)
         send.assert_not_called()
-        failure = next(record for record in caplog.records if record.levelname == "ERROR")
+        errors = [record for record in log_records if record.levelname == "ERROR"]
+        assert errors
+        failure = errors[0]
         assert (failure.stage, failure.jobId) == ("presign", JOB_ID)
         assert failure.exc_info is not None
+
+    def test_logs_shared_json_line_with_service_and_job_id(self, capsys):
+        logging.getLogger("result").handlers[0].stream = sys.stdout
+        with patch("handler.get_connection_id", return_value=None):
+            lambda_handler(_event(self.PAINTED), None)
+        lines = capsys.readouterr().out.strip().splitlines()
+        assert lines
+        record = json.loads(lines[0])
+        assert {"timestamp", "level", "service", "jobId", "message"} <= set(record)
+        assert (record["service"], record["jobId"]) == ("result", JOB_ID)
 
     def test_reraises_send_errors_for_painted_job(self):
         with (

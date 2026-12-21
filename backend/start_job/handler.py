@@ -19,14 +19,14 @@ import boto3
 from botocore.exceptions import BotoCoreError, ClientError
 
 from job_status import JobStatus
-from logging_config import StructuredLoggerAdapter, configure_logger
+from miniature_logging import StructuredLoggerAdapter, configure_logger
 
 if TYPE_CHECKING:
     from mypy_boto3_dynamodb import DynamoDBClient
     from mypy_boto3_s3 import S3Client
     from mypy_boto3_sqs import SQSClient
 
-logger = configure_logger(__name__)
+logger = configure_logger("start_job")
 
 # Reference images a job must have before painting starts. The paint Lambda sends exactly
 # one image to the model to keep generation cost down, so more or fewer is rejected here.

@@ -185,9 +185,9 @@ log-based alarms, so it still holds ten alarms.
 
 The old per-function groups (`/aws/lambda/<function name>`, created by Lambda on first invoke) are
 no longer managed by the stack once the functions log to the shared group. They stay in the
-account until story #149 cleans them up (see below for the two helper groups). The handlers do not read `LOG_LEVEL` yet; the shared
-`miniature_logging` package is bundled into every asset, and the handlers adopt it in later
-stories (#144, #145).
+account until story #149 cleans them up (see below for the two helper groups). The `paint`, `bedrock`, `result` and `start_job`
+handlers use the shared `miniature_logging` package (bundled into every asset) and read `LOG_LEVEL`
+through `configure_logger`; the other handlers follow in #145.
 
 The two `BucketDeployment` helper Lambdas (`FoundationStack`, `FrontendStack`) do not belong to
 `PythonLambda`. They used CDK-managed log groups that kept logs for 731 days. Each now has an

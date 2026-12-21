@@ -22,12 +22,12 @@ from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
 from job_status import JobStatus
-from logging_config import UNKNOWN, StructuredLoggerAdapter, configure_logger
+from miniature_logging import UNKNOWN, StructuredLoggerAdapter, configure_logger
 
 if TYPE_CHECKING:
     from mypy_boto3_s3 import S3Client
 
-logger = configure_logger(__name__)
+logger = configure_logger("bedrock")
 
 PROMPT_KEY = "prompts/miniature-photo-to-rgb-prompt.md"
 DEFAULT_BEDROCK_MODEL_ID = "global.anthropic.claude-sonnet-4-6"

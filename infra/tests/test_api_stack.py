@@ -391,8 +391,8 @@ def test_function_environment_holds_the_variables_its_handler_needs(
     variables = _function_variables(deployed, api_template, name)
 
     assert required
-    # The handlers do not read LOG_LEVEL yet; the shared logging
-    # package that does is wired in by a follow-up.
+    # PythonLambda sets LOG_LEVEL for the shared logging package, so
+    # the handlers' own settings do not list it.
     assert required <= set(variables)
     assert set(variables) - {"LOG_LEVEL"} <= required | optional
 

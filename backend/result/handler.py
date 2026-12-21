@@ -19,10 +19,10 @@ from botocore.exceptions import BotoCoreError, ClientError
 
 from job_not_found_error import JobNotFoundError
 from job_status import JobStatus
-from logging_config import UNKNOWN, StructuredLoggerAdapter, configure_logger
+from miniature_logging import UNKNOWN, StructuredLoggerAdapter, configure_logger
 from result_message import ResultMessage
 
-logger = configure_logger(__name__)
+logger = configure_logger("result")
 
 RESULT_JSON_NAME = "result.json"
 RESULT_IMAGE_NAME = "image_0.png"

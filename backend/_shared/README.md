@@ -1,7 +1,8 @@
 # Shared logging (`miniature_logging`)
 
-Python package with the JSON logging that the Lambda handlers will share. It is bundled
-into every Lambda asset by `PythonLambda`, but no handler uses it yet (see "Status").
+Python package with the JSON logging that the Lambda handlers share. It is bundled
+into every Lambda asset by `PythonLambda`. The `paint`, `bedrock`, `result` and `start_job`
+handlers use it; the remaining handlers follow in #145 (see "Status").
 
 ## API
 
@@ -68,14 +69,15 @@ propagating record would be printed twice. The trade-off: pytest's `caplog` fixt
 the root logger and does not see these records. In tests, attach your own handler to the service
 logger (see the `base_logger` fixture in
 `backend/_shared/tests/test_structured_logger_adapter.py`), or set `logger.propagate = True` for the
-test. Existing handler tests that use `caplog` (for example `start_job`) need this change when
-their handler migrates.
+test. Handler tests of the migrated modules (`paint`, `bedrock`, `result`, `start_job`) use a
+per-module `log_records` fixture in their `conftest.py`, because `propagate=False` hides the
+records from `caplog`.
 
 ## Status
 
 The package is bundled into every Lambda asset (and its content is part of the asset hash).
-Migrating the handlers from the `stage` field to `service` is the follow-up (#144 and #145). The handler READMEs still describe the `stage` field, which is
-correct until then.
+Four handlers use it (#144): `paint`, `bedrock`, `result` and `start_job`. The remaining three
+(`lambda_upload`, `open_connection` and `close_connection`) are migrated in #145.
 
 ## Tests
 

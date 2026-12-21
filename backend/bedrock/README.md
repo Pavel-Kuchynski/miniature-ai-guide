@@ -11,12 +11,9 @@ reply, stores it in S3 as `result.json`, notifies the result queue, and marks th
 |---|---|
 | `handler.py` | `lambda_handler` entry point, the S3, Bedrock, SQS and DynamoDB helpers, the cached boto3 client factories, and the `_mark_*` / `_process_painted_image` helpers |
 | `job_status.py` | `JobStatus` `StrEnum`: `PAINTED`, `COMPLETED`, `FAILED` |
-| `json_formatter.py` | `JSONFormatter` and `UNKNOWN = "unknown"` |
-| `structured_logger_adapter.py` | `StructuredLoggerAdapter` (adapter context; a per-call `extra` overrides it) |
-| `logging_config.py` | `configure_logger(name)`; re-exports `UNKNOWN`, `JSONFormatter` and `StructuredLoggerAdapter` via `__all__` |
 | `requirements.txt` | Runtime dependency (`boto3`, pinned) |
 | `requirements-dev.txt` | Test tools (`pytest`, `moto`) and S3 type stubs |
-| `tests/` | `conftest.py` (sets `sys.path` and a default region), `test_handler.py`, `test_logging_config.py`, `test_job_status.py` |
+| `tests/` | `conftest.py` (sets `sys.path` for the module and `backend/_shared`, a default region, and the `log_records` fixture), `test_handler.py`, `test_job_status.py` |
 
 Modules import each other by flat name (`from job_status import JobStatus`) because the
 Lambda root directory is on `sys.path`.
@@ -54,7 +51,7 @@ Orchestration only. Each numbered step is a helper in `handler.py`.
       `painted_images/<jobId>/` (`result.json` is ignored).
    2. `fetch_prompt_from_s3()`: prompt from `STATIC_BUCKET_NAME`.
    3. `invoke_bedrock(image, prompt)`: Bedrock Converse call with the prompt text and the PNG.
-      The raw reply is logged (stage `bedrock_response`) before validation, for diagnostics.
+      The raw reply is logged (message "Bedrock response: ...") before validation, for diagnostics.
    4. `parse_model_output(text)`: parses the reply as JSON (a markdown code fence is
       tolerated) and validates `{"colors": [{"detail": "<name>", "paint": "<RRGGBB>"}, ...]}`
       (non-empty list, uppercase 6-digit hex, no `#`).
@@ -118,12 +115,20 @@ Tests call `cache_clear()` on both factories in an autouse fixture.
 
 ## Logging
 
-Every log line is one JSON object: `timestamp` (UTC ISO-8601), `level`, `jobId`, `stage`,
-`message`, plus `exception` (formatted traceback) when the record has exception info.
-Missing `jobId` or `stage` is rendered as `unknown`.
+Logging comes from the shared `miniature_logging` package in `backend/_shared` (bundled into the
+Lambda asset): `configure_logger("bedrock")` returns the adapter used as `logger`.
+Every log line is one JSON object: `timestamp` (UTC ISO-8601), `level`, `service` (`bedrock`),
+`jobId`, `message`, plus `exception` (formatted traceback) when the record has exception info.
+Missing `service` or `jobId` is rendered as `unknown`.
 
-`StructuredLoggerAdapter` carries `jobId` and `stage` for the whole invocation. A per-call
-`extra={"stage": ...}` overrides the adapter's value for that record only.
+The `stage` values below are passed as `extra={"stage": ...}` for readers of the code, but the
+shared formatter does not emit a `stage` field. `lambda_handler` wraps the logger in a
+`StructuredLoggerAdapter` carrying `jobId` for the whole invocation; helpers that know the job
+pass `extra={"jobId": job_id}` per call. `fetch_prompt` and `invoke_bedrock` have no job id and
+log `unknown`.
+
+Tests capture records with the `log_records` fixture in `tests/conftest.py`, because the shared
+logger has `propagate=False` and `caplog` cannot see it.
 
 | Stage | Meaning |
 |---|---|
