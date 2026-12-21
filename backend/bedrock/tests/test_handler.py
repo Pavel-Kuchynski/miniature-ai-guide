@@ -637,6 +637,41 @@ def steps() -> Iterator[dict]:
         p.stop()
 
 
+def test_job_id_survives_retries_and_warm_invocations(
+    log_records: list[logging.LogRecord], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Correlate nested calls on error, on success and after an invalid message."""
+    monkeypatch.setenv("STATIC_BUCKET_NAME", "test-static")
+    with (
+        patch("handler._get_client") as client,
+        patch("handler.get_job_status", return_value="PAINTED"),
+        patch("handler.result_exists", return_value=False),
+        patch("handler.download_painted_image_from_s3", return_value=FAKE_IMAGE),
+        patch("handler._get_bedrock_client") as api,
+        patch("handler.upload_result_to_s3"),
+        patch("handler.notify_result"),
+        patch("handler.notify_result_failure"),
+        patch("handler.update_job_status"),
+    ):
+        client.return_value.get_object.return_value["Body"].read.return_value = FAKE_PROMPT.encode()
+        api.return_value.converse.side_effect = [
+            RuntimeError("model unavailable"),
+            {"output": {"message": {"content": [{"text": json.dumps(VALID_RESULT)}]}}},
+        ]
+        for job_id in ("first", "second"):
+            log_records.clear()
+            lambda_handler(_sqs_event(job_id), None)
+            stages = [r.stage for r in log_records]
+            outcome = "bedrock_error" if job_id == "first" else "bedrock_response"
+            assert {"fetch_prompt", "invoke_bedrock", outcome} <= set(stages)
+            assert all(r.jobId == job_id for r in log_records)
+
+    log_records.clear()
+    with pytest.raises(ValueError):
+        lambda_handler({}, None)
+    assert [r.jobId for r in log_records] == ["unknown"]
+
+
 class TestProcessPaintedImage:
     """Tests for `_process_painted_image`, the Bedrock step run by the orchestration."""
 
@@ -644,7 +679,7 @@ class TestProcessPaintedImage:
         """The validated model document should be uploaded under the job id."""
         _process_painted_image(JOB_ID)
 
-        steps["invoke_bedrock"].assert_called_once_with(FAKE_IMAGE, FAKE_PROMPT)
+        steps["invoke_bedrock"].assert_called_once_with(FAKE_IMAGE, FAKE_PROMPT, job_id=JOB_ID)
         steps["upload_result_to_s3"].assert_called_once_with(JOB_ID, VALID_RESULT)
 
     def test_invalid_reply_raises_before_upload(self, steps: dict) -> None:
@@ -732,7 +767,7 @@ class TestLambdaHandler:
         """A PAINTED job should be processed, notified and marked COMPLETED."""
         lambda_handler(_sqs_event(JOB_ID), None)
 
-        steps["invoke_bedrock"].assert_called_once_with(FAKE_IMAGE, FAKE_PROMPT)
+        steps["invoke_bedrock"].assert_called_once_with(FAKE_IMAGE, FAKE_PROMPT, job_id=JOB_ID)
         steps["upload_result_to_s3"].assert_called_once_with(JOB_ID, VALID_RESULT)
         steps["notify_result"].assert_called_once_with(JOB_ID)
         steps["update_job_status"].assert_called_once_with(JOB_ID, "COMPLETED")

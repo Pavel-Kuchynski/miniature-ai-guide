@@ -172,10 +172,13 @@ def download_reference_image(job_id: str) -> bytes:
     return response["Body"].read()
 
 
-def fetch_prompt_from_s3() -> str:
+def fetch_prompt_from_s3(*, job_id: str = UNKNOWN) -> str:
     """Read the painting prompt text from the static S3 bucket.
 
     Reads the file `prompts/paint_images_prompt.txt` from `STATIC_BUCKET_NAME`.
+
+    Args:
+        job_id: Job identifier for log correlation.
 
     Returns:
         Prompt text decoded as UTF-8.
@@ -188,7 +191,10 @@ def fetch_prompt_from_s3() -> str:
     key = "prompts/paint_images_prompt.txt"
     s3_client: S3Client = _get_client("s3")
 
-    logger.info("Fetching painting prompt from bucket=%r key=%r", bucket_name, key, extra={"stage": "fetch_prompt"})
+    logger.info(
+        "Fetching painting prompt from bucket=%r key=%r", bucket_name, key,
+        extra={"jobId": job_id, "stage": "fetch_prompt"},
+    )
     response = s3_client.get_object(Bucket=bucket_name, Key=key)
     return response["Body"].read().decode("utf-8")
 
@@ -198,10 +204,11 @@ def fetch_prompt_from_s3() -> str:
 _openai_api_key_cache: dict[str, tuple[str, float]] = {}
 
 
-def _fetch_openai_api_key_from_secrets_manager(secret_name: str) -> str:
+def _fetch_openai_api_key_from_secrets_manager(secret_name: str, *, job_id: str = UNKNOWN) -> str:
     """Read the OpenAI API key from Secrets Manager, bypassing any cache.
 
     Args:
+        job_id: Job identifier for log correlation.
         secret_name: Secrets Manager secret id whose JSON value contains an
             `OPENAI_API_KEY` field.
 
@@ -214,7 +221,7 @@ def _fetch_openai_api_key_from_secrets_manager(secret_name: str) -> str:
             'OPENAI_API_KEY' field.
         json.JSONDecodeError: If the secret is not valid JSON.
     """
-    logger.info("Fetching OpenAI API key from Secrets Manager", extra={"stage": "fetch_secret"})
+    logger.info("Fetching OpenAI API key from Secrets Manager", extra={"jobId": job_id, "stage": "fetch_secret"})
     secrets_client = _get_client("secretsmanager")
 
     response = secrets_client.get_secret_value(SecretId=secret_name)
@@ -222,7 +229,9 @@ def _fetch_openai_api_key_from_secrets_manager(secret_name: str) -> str:
     return secret["OPENAI_API_KEY"]
 
 
-def _get_openai_api_key(secret_name: str, *, force_refresh: bool = False) -> str:
+def _get_openai_api_key(
+    secret_name: str, *, force_refresh: bool = False, job_id: str = UNKNOWN
+) -> str:
     """Return the OpenAI API key for a secret, reusing a cached value while it is fresh.
 
     A cached key is returned while it is younger than `OPENAI_API_KEY_CACHE_TTL_SECONDS`
@@ -231,6 +240,7 @@ def _get_openai_api_key(secret_name: str, *, force_refresh: bool = False) -> str
     stored, so errors are never cached.
 
     Args:
+        job_id: Job identifier for log correlation.
         secret_name: Secrets Manager secret id whose JSON value contains an
             `OPENAI_API_KEY` field.
         force_refresh: If True, ignore the cached value and re-read the secret, e.g. after
@@ -251,7 +261,7 @@ def _get_openai_api_key(secret_name: str, *, force_refresh: bool = False) -> str
         if time.monotonic() - fetched_at < OPENAI_API_KEY_CACHE_TTL_SECONDS:
             return api_key
 
-    api_key = _fetch_openai_api_key_from_secrets_manager(secret_name)
+    api_key = _fetch_openai_api_key_from_secrets_manager(secret_name, job_id=job_id)
     _openai_api_key_cache[secret_name] = (api_key, time.monotonic())
     return api_key
 
@@ -344,7 +354,9 @@ def _request_painted_images(
     return [base64.b64decode(item.b64_json) for item in response.data]
 
 
-def generate_painted_images(images: list[bytes], prompt: str) -> list[bytes]:
+def generate_painted_images(
+    images: list[bytes], prompt: str, *, job_id: str = UNKNOWN
+) -> list[bytes]:
     """Call OpenAI to generate painted images from reference images and a text prompt.
 
     Calls the OpenAI images edit endpoint with the model named by the `OPENAI_MODEL`
@@ -365,6 +377,7 @@ def generate_painted_images(images: list[bytes], prompt: str) -> list[bytes]:
     Args:
         images: Reference image bytes to use as context for generation.
         prompt: Text prompt describing the desired painting style.
+        job_id: Job identifier for log correlation.
 
     Returns:
         List of generated image bytes.
@@ -379,7 +392,7 @@ def generate_painted_images(images: list[bytes], prompt: str) -> list[bytes]:
     """
     secret_name = os.environ.get("OPENAI_API_KEY_SECRET_NAME", DEFAULT_OPENAI_API_KEY_SECRET_NAME)
     model = os.environ.get("OPENAI_MODEL", DEFAULT_OPENAI_MODEL)
-    client = _build_openai_client(_get_openai_api_key(secret_name))
+    client = _build_openai_client(_get_openai_api_key(secret_name, job_id=job_id))
     png_images = [_resize_reference_image(img_data) for img_data in images]
 
     logger.info(
@@ -389,7 +402,7 @@ def generate_painted_images(images: list[bytes], prompt: str) -> list[bytes]:
         REQUESTED_OUTPUT_COUNT,
         OPENAI_OUTPUT_FORMAT,
         OPENAI_OUTPUT_QUALITY,
-        extra={"stage": "generate_images"},
+        extra={"jobId": job_id, "stage": "generate_images"},
     )
 
     try:
@@ -399,10 +412,12 @@ def generate_painted_images(images: list[bytes], prompt: str) -> list[bytes]:
         logger.warning(
             "OpenAI rejected the API key (%s); re-reading secret and retrying once",
             type(exc).__name__,
-            extra={"stage": "refresh_api_key"},
+            extra={"jobId": job_id, "stage": "refresh_api_key"},
         )
 
-    refreshed_client = _build_openai_client(_get_openai_api_key(secret_name, force_refresh=True))
+    refreshed_client = _build_openai_client(
+        _get_openai_api_key(secret_name, force_refresh=True, job_id=job_id)
+    )
     return _request_painted_images(refreshed_client, model, png_images, prompt)
 
 
@@ -738,10 +753,10 @@ def _paint_reference_image(job_id: str, instruction: str | None) -> list[bytes]:
     """
     reference_image = download_reference_image(job_id)
 
-    prompt = fetch_prompt_from_s3()
+    prompt = fetch_prompt_from_s3(job_id=job_id)
     prompt = build_prompt(prompt, instruction)
 
-    generated_images = generate_painted_images([reference_image], prompt)
+    generated_images = generate_painted_images([reference_image], prompt, job_id=job_id)
     if len(generated_images) != REQUESTED_OUTPUT_COUNT:
         raise ValueError(
             f"OpenAI returned {len(generated_images)} images; "

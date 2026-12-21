@@ -65,14 +65,14 @@ Entry point triggered by SQS. The job's status decides the path.
      which returns the image as `bytes`. Only the first object under the job prefix is used;
      zero-byte objects are skipped and `ValueError` is raised if none exist.
    - **Fetch the prompt** from `STATIC_BUCKET_NAME/prompts/paint_images_prompt.txt` via
-     `fetch_prompt_from_s3()`.
+     `fetch_prompt_from_s3(job_id=job_id)`.
      - If the job has a non-blank `instruction` (saved by the start-job Lambda), then
        `build_prompt(prompt, instruction)` produces `Instruction: <instruction> + Prompt: <prompt>`.
        Without one, the S3 prompt is sent unchanged.
-   - **Generate** via OpenAI `images.edit` in `generate_painted_images([image], prompt)`.
+   - **Generate** via OpenAI `images.edit` in `generate_painted_images([image], prompt, job_id=job_id)`.
      - The model is `OPENAI_MODEL` (default `gpt-image-2.5-flare`).
      - The API key comes from the secret named by `OPENAI_API_KEY_SECRET_NAME`, via
-       `_get_openai_api_key(secret_name)`. It is cached in memory per secret name for
+       `_get_openai_api_key(secret_name, job_id=job_id)`. It is cached in memory per secret name for
        `OPENAI_API_KEY_CACHE_TTL_SECONDS` (300 s). If OpenAI rejects the key with
        `AuthenticationError` or `PermissionDeniedError`, the key is re-read from Secrets Manager
        (bypassing the cache), the client is rebuilt, and the request is sent once more. See
@@ -146,7 +146,7 @@ the same clients instead of building new ones on every call.
 
 ## OpenAI API key cache and refresh
 
-The OpenAI API key is read through `_get_openai_api_key(secret_name, *, force_refresh=False)`,
+The OpenAI API key is read through `_get_openai_api_key(secret_name, *, force_refresh=False, job_id=UNKNOWN)`,
 which keeps an in-memory cache of `(api_key, time.monotonic() at fetch)` per secret name.
 
 - A cached key is reused while it is younger than `OPENAI_API_KEY_CACHE_TTL_SECONDS = 300`.
@@ -189,8 +189,8 @@ A later redelivery then takes the stored-image or repaint path described above.
 All logging is one JSON line per record, written by the shared `miniature_logging` package
 (`configure_logger("paint")`). Fields: `timestamp`, `level`, `service` (always `paint`), `jobId`,
 `message`, and `exception` (the formatted traceback, failure logs only). `jobId` is `unknown`
-when a record has no job id (for example when the SQS message cannot be parsed, or in helpers
-that run without a job such as the prompt and API key fetches). Many records also carry a
+when the SQS message has no usable ID. Prompt retrieval, key lookup and refresh, and image
+generation all carry the current job ID. Many records also carry a
 per-call `stage` attribute that identifies the failing step, but the shared formatter does not
 print it, so it is not part of the JSON line. Examples are `paint_error`,
 `update_status_painted_error`, `notify_error`, `notify_result_error` and
@@ -209,10 +209,10 @@ Stage values (record attribute, not in the JSON line): `parse_input`, `get_job_s
 | `parse_job_id(event) -> str \| None` | Never for a malformed `Records`, record, or body; returns `None` instead |
 | `get_job(job_id) -> JobRecord` | `JobNotFoundError` if the item is missing; `ValueError` if `jobStatus` is not a `JobStatus`; `KeyError` if `JOBS_TABLE_NAME` is unset or `jobStatus` is absent |
 | `download_reference_image(job_id) -> bytes` | `ValueError` if no reference image exists; `KeyError` if `UPLOAD_BUCKET_NAME` is unset |
-| `fetch_prompt_from_s3() -> str` | `KeyError` if `STATIC_BUCKET_NAME` is unset |
+| `fetch_prompt_from_s3(job_id=job_id) -> str` | `KeyError` if `STATIC_BUCKET_NAME` is unset |
 | `build_prompt(prompt, instruction) -> str` | Never |
 | `generate_painted_images(images, prompt) -> list[bytes]` | `openai.OpenAIError` (including timeouts after SDK retries, and an auth error that persists after the one key refresh); `ClientError` from Secrets Manager (including a failed forced re-read); `KeyError` if the secret lacks `OPENAI_API_KEY` |
-| `_get_openai_api_key(secret_name, *, force_refresh=False) -> str` | `ClientError` from Secrets Manager; `KeyError` if the secret lacks `OPENAI_API_KEY`; `json.JSONDecodeError` if the secret is not JSON |
+| `_get_openai_api_key(secret_name, *, force_refresh=False, job_id=UNKNOWN) -> str` | `ClientError` from Secrets Manager; `KeyError` if the secret lacks `OPENAI_API_KEY`; `json.JSONDecodeError` if the secret is not JSON |
 | `_clear_openai_api_key_cache() -> None` | Never (test helper) |
 | `_painted_image_exists(job_id) -> bool` | `ClientError` on any S3 error other than "not found"; `KeyError` if `PAINT_BUCKET_NAME` is unset |
 | `upload_painted_images(job_id, images) -> None` | `KeyError` if `PAINT_BUCKET_NAME` is unset; `urllib.error.URLError`, `urllib.error.HTTPError` or `TimeoutError` on upload failure |
