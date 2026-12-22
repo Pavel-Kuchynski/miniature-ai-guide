@@ -37,29 +37,27 @@ image as soon as paint finishes, then the colour list when it is ready. Diagrams
 
 ## Repository layout
 
-| Path | Description | Docs |
-|---|---|---|
-| `frontend/` | Vanilla JavaScript + Vite static app: Cognito login, image upload, job start, WebSocket progress and result view | [frontend/README.md](frontend/README.md) |
-| `backend/lambda_upload/` | Issues a presigned S3 `PUT` URL under a UUID-based `uploads/<uuid>/` prefix | [README](backend/lambda_upload/README.md) |
-| `backend/upload-confirmation/` | Confirms the image is in S3 (exactly one) and records the job in DynamoDB | [README](backend/upload-confirmation/README.md) |
-| `backend/open_connection/` | WebSocket `$connect`: validates the Cognito JWT and the job, stores the connection | [README](backend/open_connection/README.md) |
-| `backend/close_connection/` | WebSocket `$disconnect`: cleans up connection metadata | [README](backend/close_connection/README.md) |
-| `backend/start_job/` | Validates the job and image, stores the optional user instruction, sets `IN_PROGRESS`, enqueues the paint step | [README](backend/start_job/README.md) |
-| `backend/paint/` | SQS-triggered; generates the painted image with OpenAI and stores it in S3 | [README](backend/paint/README.md) |
-| `backend/bedrock/` | SQS-triggered; asks Bedrock for the colour list of the painted image and writes `result.json` | [README](backend/bedrock/README.md) |
-| `backend/result/` | SQS-triggered; enriches the result with Vallejo paints and delivers it over WebSocket | [README](backend/result/README.md) |
-| `docs/` | Architecture diagram, IAM roles/permissions, prompts | — |
-| `infra/` | Python CDK stacks, Lambda packaging and static assets | [README](infra/README.md) |
-| `.github/workflows/` | PR checks and a single CDK deployment workflow | [CI/CD](#cicd) |
+| Path | Description |
+|---|---|
+| [`frontend/`](frontend/) | Vanilla JavaScript + Vite static app: Cognito login, image upload, job start, WebSocket progress and result view |
+| [`backend/lambda_upload/`](backend/lambda_upload/) | Issues a presigned S3 `PUT` URL under a UUID-based `uploads/<uuid>/` prefix |
+| [`backend/upload-confirmation/`](backend/upload-confirmation/) | Confirms the image is in S3 (exactly one) and records the job in DynamoDB |
+| [`backend/open_connection/`](backend/open_connection/) | WebSocket `$connect`: validates the Cognito JWT and the job, stores the connection |
+| [`backend/close_connection/`](backend/close_connection/) | WebSocket `$disconnect`: cleans up connection metadata |
+| [`backend/start_job/`](backend/start_job/) | Validates the job and image, stores the optional user instruction, sets `IN_PROGRESS`, enqueues the paint step |
+| [`backend/paint/`](backend/paint/) | SQS-triggered; generates the painted image with OpenAI and stores it in S3 |
+| [`backend/bedrock/`](backend/bedrock/) | SQS-triggered; asks Bedrock for the colour list of the painted image and writes `result.json` |
+| [`backend/result/`](backend/result/) | SQS-triggered; enriches the result with Vallejo paints and delivers it over WebSocket |
+| `docs/` | Architecture diagram, IAM roles/permissions, prompts |
+| [`infra/`](infra/README.md) | Python CDK stacks, Lambda packaging and static assets |
+| [`.github/workflows/`](.github/workflows/) | PR checks and a single CDK deployment workflow |
 
-Each backend module is self-contained: its own `handler.py`, `requirements.txt`, `tests/`
-and `README.md` (environment variables, request/response shapes, error handling).
-Read the module README before changing a module.
+Each Lambda has its own `handler.py`, `requirements.txt` and `tests/`. See the handler and its tests for request formats, responses and error handling.
 
 ## Prerequisites
 
 - Python 3.12 for backend tests, Lambda packaging and the Lambda runtime
-- Node.js 24 and npm (frontend; the frontend README names the older lines that also work)
+- Node.js 24 and npm for the frontend
 - AWS account with the serverless resources. The jobs table, the S3 buckets, the SQS queues, all
   Lambda functions, the HTTP and WebSocket APIs, the CloudFront distribution and the alarms are
   defined as code in `infra/`. Cognito, the OpenAI secret in Secrets Manager and Bedrock model
@@ -80,7 +78,7 @@ pip install -r requirements-dev.txt   # if the module has one (pytest)
 python -m pytest tests/ -v            # modules without requirements-dev.txt: python -m unittest discover -s tests
 ```
 
-CI uses the same rule. Check the module README for the exact test command.
+See the [unit test workflow](.github/workflows/run_unit_tests.yml) for the commands CI runs.
 
 ### Frontend
 
@@ -95,8 +93,7 @@ npm run lint
 npm run format
 ```
 
-Set `VITE_API_BASE_URL` (the `ApiUrl` output of the CDK `ApiStack`) and the other `VITE_*`
-values described in the frontend README in `frontend/.env.local`, which is git-ignored.
+For local development, set `VITE_API_BASE_URL` and `VITE_WS_BASE_URL` to the deployed API URLs in the git-ignored `frontend/.env.local`. Set the Cognito and redirect variables listed in [infrastructure configuration](infra/README.md#github-repository-secret-and-variables).
 
 ## CI/CD
 

@@ -63,7 +63,7 @@ so no CDK-managed 731-day group is created for it.
 `ApiStack` (`miniature-ai-<stage>-api`) runs the code of `backend/lambda_upload`,
 `backend/upload-confirmation` and `backend/start_job` as CDK-managed functions. The frontend
 deployed by `deploy.yml` is built with the `ApiUrl` output. To try the API from a local dev server,
-put its URL into a local, git-ignored `frontend/.env.local` (see `frontend/README.md`).
+put its URL into a local, git-ignored `frontend/.env.local` (see [local setup](../README.md#frontend)).
 
 - **API.** An HTTP API `<prefix>-api` with no default stage and one stage named after the stage
   (`dev`), so the URL is `https://<api-id>.execute-api.<region>.amazonaws.com/dev`. The stack
@@ -258,7 +258,7 @@ The CDK-owned site is a CloudFront distribution in front of the private frontend
   is no silent skip. `build_app(context, frontend_dist_path)` takes the folder as a test hook.
 - **Frontend configuration.** The pool ID, client ID, Hosted UI domain and redirect URLs are no longer
   in `frontend/src/auth.js`; they are build-time `VITE_*` values, see "GitHub repository secret and
-  variables" and `frontend/README.md`.
+  variables".
 
 ### Deploy procedure (developer, needs approval)
 
@@ -430,7 +430,7 @@ cdk synth
 
 `cdk synth` needs no AWS credentials and no real account, but it needs the built frontend: build
 `frontend/dist` first (`npm ci` and `npm run build` in `frontend/`; placeholder `VITE_*` values are
-enough for a synth, see `frontend/README.md`). `build_app()` stages that folder when it creates
+enough for a synth). `build_app()` stages that folder when it creates
 `FrontendStack`, so a missing `frontend/dist` fails with `Cannot find asset` before any template is
 written; this is on purpose. Any dummy values for the six variables
 work (for the origin, `https://example.cloudfront.net`; for the pool ID, any

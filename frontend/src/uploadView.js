@@ -4,7 +4,7 @@
 // result pane on the right, reserved for the processed result. The painted image
 // appears there as soon as the early `PAINTED` WebSocket message arrives; the colour
 // table is added by the final `COMPLETED` message. Rendered as plain DOM/innerHTML — no
-// framework is used in this project (see frontend/README.md).
+// framework is used in this project.
 
 import {
   requestUploadUrls,

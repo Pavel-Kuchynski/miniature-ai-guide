@@ -110,8 +110,9 @@ secrets in AWS Secrets Manager. Pass only the secret name to the Lambda.
   and update resource counts. From the root run `python -m pip install -r infra/requirements-dev.txt`,
   `python -m pytest infra/tests` and `ruff check backend infra`. Confirm Infra CI packages the module
   during `cdk synth`. Use the existing CDK deploy workflow for rollout.
-- [ ] **Document the contract.** Write `backend/<module>/README.md` with the trigger, example input,
-  output or side effects, failure behaviour, variable names and test commands. Update the root README,
+- [ ] **Document the contract.** Keep the trigger, inputs, side effects and failure cases in
+  handler docstrings and tests. This project keeps README files only at the root and in `infra/`.
+  Use docstrings and tests for any module README requirements in installed rules. Update the root README,
   this repository map and the affected stack description in `infra/README.md`. In the separate
   [GitHub wiki](https://github.com/Pavel-Kuchynski/miniature-ai-guide/wiki/Lambdas), add or update
   `Lambda---<Name>.md`, link it from `Lambdas.md` with `[[Lambda - <Name>]]` and update affected contracts.
@@ -122,7 +123,7 @@ secrets in AWS Secrets Manager. Pass only the secret name to the Lambda.
 #### `backend/<lambda_name>/`
 
 Test framework depends on the module. Most modules (`lambda_upload`, `upload-confirmation`, `start_job`, `paint`, `bedrock`, `result`) use `pytest` (with `moto` where AWS is faked);
-`open_connection` and `close_connection` use `unittest`. Use the command in the module's `README.md`.
+`open_connection` and `close_connection` use `unittest`.
 New modules use `pytest` (see the [new Lambda checklist](#new-lambda-checklist)).
 
 ```bash

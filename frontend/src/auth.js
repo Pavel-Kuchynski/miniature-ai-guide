@@ -2,7 +2,7 @@
 // PKCE flow). Isolated here so the rest of the app never touches the
 // `aws-amplify` package directly, mirroring how api.js isolates `fetch`.
 //
-// Scope of this module (see "Authentication" in frontend/README.md):
+// Scope of this module
 //   - Configure Amplify Auth against the existing Cognito User Pool/App
 //     Client/Hosted UI domain (no Cognito-side settings are created or
 //     changed here).
@@ -27,7 +27,7 @@ import {
 import { Hub } from "aws-amplify/utils";
 
 // Cognito User Pool / Hosted UI configuration comes from build-time `VITE_*`
-// values (see "Authentication" in frontend/README.md); nothing here creates or
+// values. Nothing here creates or
 // modifies AWS resources. Values are read at call time, not at module load.
 
 /**
@@ -217,7 +217,7 @@ export async function checkCurrentUser() {
  *
  * The ID token is used rather than the access token because the deployed API
  * Gateway Cognito User Pool Authorizer accepts the ID token and rejects the
- * access token (`401 Unauthorized`) — see "Auth" in frontend/README.md.
+ * access token (`401 Unauthorized`).
  *
  * @returns {Promise<string | null>} `null` if no user is currently signed in.
  */
@@ -229,7 +229,7 @@ export async function getIdToken() {
 /**
  * Get the current Cognito ID token and access token as strings, for the `token` and
  * `accessToken` query parameters of the status WebSocket. The `$connect` Lambda checks the
- * ID token's `at_hash` claim against the access token (see backend/open_connection/README.md).
+ * ID token's `at_hash` claim against the access token.
  * Both come from a single `fetchAuthSession()` call, so a token refresh cannot pair an ID token
  * with an access token from a different set. The access token is never sent to the REST API,
  * whose authorizer accepts only the ID token.

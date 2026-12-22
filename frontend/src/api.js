@@ -2,16 +2,10 @@
 // isolated here so UI code never talks to the network directly, and so this
 // module can be swapped/mocked easily in tests.
 //
-// The presigned-upload-URL endpoint is `POST {API_BASE_URL}/upload-urls`,
-// per backend/lambda_upload's documented request/response contract (see
-// backend/lambda_upload/README.md). Requests are authorized with the Cognito
-// ID token (see "Auth" in frontend/README.md) —
-// the deployed API Gateway Cognito User Pool Authorizer accepts the ID token
-// and rejects the access token with 401. The base URL is read from the
-// `VITE_API_BASE_URL` build-time environment variable (see frontend README /
-// .env.local), defaulting to an empty string (same-origin), which only makes
-// sense once the API is actually reachable from wherever the static site is
-// hosted.
+// Request a presigned upload URL at `POST {API_BASE_URL}/upload-urls`.
+// The deployed API Gateway Cognito User Pool Authorizer accepts the ID token
+// and rejects the access token with 401. The base URL comes from the
+// `VITE_API_BASE_URL` build-time variable and defaults to the same origin.
 //
 // Logging rule for this module: never log request headers, the Authorization
 // value, or full URLs with query strings. Debug logs only report the endpoint

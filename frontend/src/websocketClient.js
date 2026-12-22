@@ -35,7 +35,7 @@ export function getWsBaseUrl() {
 /**
  * Open a WebSocket connection to the backend with `jobId`, `token` (Cognito ID token) and
  * `accessToken` (Cognito access token) as query parameters. The `$connect` Lambda checks the
- * ID token's `at_hash` against the access token (see backend/open_connection/README.md). The
+ * ID token's `at_hash` against the access token. The
  * connection is kept open to receive generation status updates.
  *
  * @param {{ jobId: string }} params
