@@ -110,12 +110,11 @@ secrets in AWS Secrets Manager. Pass only the secret name to the Lambda.
   and update resource counts. From the root run `python -m pip install -r infra/requirements-dev.txt`,
   `python -m pytest infra/tests` and `ruff check backend infra`. Confirm Infra CI packages the module
   during `cdk synth`. Use the existing CDK deploy workflow for rollout.
-- [ ] **Document the contract.** Keep the trigger, inputs, side effects and failure cases in
-  handler docstrings and tests. This project keeps README files only at the root and in `infra/`.
-  Use docstrings and tests for any module README requirements in installed rules. Update the root README,
-  this repository map and the affected stack description in `infra/README.md`. In the separate
-  [GitHub wiki](https://github.com/Pavel-Kuchynski/miniature-ai-guide/wiki/Lambdas), add or update
-  `Lambda---<Name>.md`, link it from `Lambdas.md` with `[[Lambda - <Name>]]` and update affected contracts.
+- [ ] **Verify the contract.** Cover inputs, side effects and failures in handler tests.
+  Keep affected docstrings accurate. Update the repository map, root README or `infra/README.md`
+  only when requested or when existing guidance would become misleading. Do not create
+  additional READMEs. Work on the [GitHub wiki](https://github.com/Pavel-Kuchynski/miniature-ai-guide/wiki/Lambdas)
+  only on a separate request.
 
 ## Development commands
 
