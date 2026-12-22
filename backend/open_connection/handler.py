@@ -17,9 +17,9 @@ from botocore.exceptions import ClientError
 from jose import JOSEError, JWTError, jwt
 from jose.exceptions import JWTClaimsError
 
-from logging_config import StructuredLoggerAdapter, configure_logger
+from miniature_logging import StructuredLoggerAdapter, configure_logger
 
-logger = configure_logger(__name__)
+logger = configure_logger("open_connection")
 
 # Cognito's JWKS changes only on key rotation, so an hour bounds JWKS calls per warm container.
 _JWKS_CACHE: dict[str, Any] = {}
@@ -90,7 +90,7 @@ def _log_error(job_id: str, connection_id: str, message: str) -> None:
     """
     error_log = StructuredLoggerAdapter(
         logger,
-        {"jobId": job_id, "connectionId": connection_id, "stage": "error"},
+        {"jobId": job_id, "connectionId": connection_id},
     )
     error_log.error(message)
 
@@ -493,9 +493,8 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     log = StructuredLoggerAdapter(
         logger,
         {
-            "jobId": job_id or "unknown",
+            "jobId": (job_id.strip() if isinstance(job_id, str) else job_id) or "unknown",
             "connectionId": connection_id or "unknown",
-            "stage": "parse_input",
         },
     )
     log.info("WebSocket connection attempt")
@@ -516,7 +515,7 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
 
     log = StructuredLoggerAdapter(
         logger,
-        {"jobId": job_id, "connectionId": connection_id, "stage": "authenticate"},
+        {"jobId": job_id, "connectionId": connection_id},
     )
 
     try:
@@ -545,7 +544,7 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
 
     log = StructuredLoggerAdapter(
         logger,
-        {"jobId": job_id, "connectionId": connection_id, "stage": "store_connection"},
+        {"jobId": job_id, "connectionId": connection_id},
     )
     dynamodb = boto3.resource("dynamodb")  # type: ignore[arg-type]
 

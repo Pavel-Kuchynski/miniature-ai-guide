@@ -15,7 +15,6 @@ import base64
 import binascii
 import datetime
 import json
-import logging
 import os
 import time
 import uuid
@@ -24,8 +23,9 @@ from typing import Any
 import boto3
 from botocore.exceptions import BotoCoreError, ClientError
 
-logger = logging.getLogger(__name__)
-logger.setLevel(logging.INFO)
+from miniature_logging import configure_logger
+
+logger = configure_logger("upload_confirmation")
 
 EXPECTED_IMAGE_COUNT = 1
 JOB_STATUS_UPLOADED = "UPLOADED"
@@ -385,10 +385,14 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     try:
         image_urls = list_uploaded_images(job_id)
     except (ClientError, BotoCoreError) as error:
-        logger.error("S3 list failed for jobId=%r: %s", job_id, error)
+        logger.error("S3 list failed: %s", error, extra={"jobId": job_id})
         return _internal_error_response("Failed to list uploaded images.")
     except KeyError as error:
-        logger.error("Server misconfiguration: missing environment variable %s", error)
+        logger.error(
+            "Server misconfiguration: missing environment variable %s",
+            error,
+            extra={"jobId": job_id},
+        )
         return _internal_error_response("Server misconfiguration: missing S3 bucket name.")
 
     if len(image_urls) != EXPECTED_IMAGE_COUNT:
@@ -397,13 +401,19 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     try:
         created, item = put_job_item(job_id, image_urls, user_id)
     except (ClientError, BotoCoreError) as error:
-        logger.error("DynamoDB put failed for jobId=%r: %s", job_id, error)
+        logger.error("DynamoDB put failed: %s", error, extra={"jobId": job_id})
         return _internal_error_response("Failed to record job.")
     except RuntimeError as error:
-        logger.error("DynamoDB race condition for jobId=%r: %s", job_id, error)
+        logger.error(
+            "DynamoDB race condition: %s", error, extra={"jobId": job_id}
+        )
         return _internal_error_response("Failed to record job due to race condition.")
     except KeyError as error:
-        logger.error("Server misconfiguration: missing environment variable %s", error)
+        logger.error(
+            "Server misconfiguration: missing environment variable %s",
+            error,
+            extra={"jobId": job_id},
+        )
         return _internal_error_response(
             "Server misconfiguration: missing DynamoDB table name."
         )
@@ -413,15 +423,17 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
 
     if item.get("userId", {}).get("S") != user_id:
         logger.warning(
-            "Duplicate confirmation for jobId=%r by a caller who does not own it; returning 404",
-            job_id,
+            "Duplicate confirmation by a caller who does not own it; returning 404",
+            extra={"jobId": job_id},
         )
         return _not_found_response()
 
     # The duplicate path reports the stored status: the job may have moved on since upload.
     job_status = item.get("jobStatus", {}).get("S")
     if job_status is None:
-        logger.error("Stored job item for jobId=%r has no jobStatus", job_id)
+        logger.error(
+            "Stored job item has no jobStatus", extra={"jobId": job_id}
+        )
         return _internal_error_response("Failed to record job.")
 
     return _success_response(200, job_id, job_status)

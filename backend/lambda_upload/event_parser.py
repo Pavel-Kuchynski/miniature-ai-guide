@@ -3,12 +3,13 @@
 import base64
 import binascii
 import json
-import logging
 import os
 import re
 from typing import Any
 
-logger = logging.getLogger(__name__)
+from miniature_logging import configure_logger
+
+logger = configure_logger("upload")
 
 # S3 presigned URLs cannot be valid for longer than 7 days.
 MAX_EXPIRES_IN_SECONDS = 604800

@@ -25,11 +25,15 @@ from jose import jwt
 from jose.utils import calculate_at_hash
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+SHARED_ROOT = PROJECT_ROOT.parent / "_shared"
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
+# Appended, not inserted first: backend/_shared/tests is a package named `tests` too.
+if str(SHARED_ROOT) not in sys.path:
+    sys.path.append(str(SHARED_ROOT))
 
 import handler
-from logging_config import JSONFormatter, StructuredLoggerAdapter
+from miniature_logging import JSONFormatter
 
 REGION = "eu-central-1"
 USER_POOL_ID = "eu-central-1_testPool"
@@ -581,7 +585,7 @@ class TestStructuredLogging(_OpenConnectionTestCase):
 
     def test_connection_id_reaches_every_log_record(self) -> None:
         """Test that log records of a successful connect carry both connectionId and jobId."""
-        with self.assertLogs(handler.logger, level="INFO") as captured:
+        with self.assertLogs("open_connection", level="INFO") as captured:
             self._invoke()
 
         self.assertGreaterEqual(len(captured.records), 2)
@@ -595,7 +599,7 @@ class TestStructuredLogging(_OpenConnectionTestCase):
         """Test that a rejected token does not appear in any log line."""
         token = _make_id_token(private_pem=OTHER_PRIVATE_PEM)
 
-        with self.assertLogs(handler.logger, level="INFO") as captured:
+        with self.assertLogs("open_connection", level="INFO") as captured:
             self._invoke(_make_event(token=token))
 
         rendered = " ".join(str(record.getMessage()) for record in captured.records)
@@ -610,34 +614,85 @@ class TestStructuredLogging(_OpenConnectionTestCase):
         }
         for label, access_token in cases.items():
             with self.subTest(case=label):
-                with self.assertLogs(handler.logger, level="INFO") as captured:
+                with self.assertLogs("open_connection", level="INFO") as captured:
                     self._invoke(_make_event(token=token, access_token=access_token))
 
                 rendered = " ".join(str(record.getMessage()) for record in captured.records)
                 self.assertNotIn(access_token, rendered)
                 self.assertNotIn(token, rendered)
 
-    def test_json_formatter_emits_connection_id_and_job_id(self) -> None:
-        """Test that the JSON line contains connectionId, jobId and stage as top-level keys."""
+    def _capture_json_lines(self) -> io.StringIO:
+        """Route the service logger's JSON handler to a buffer for the test's duration.
+
+        Returns:
+            Buffer that receives one JSON line per log record.
+        """
         stream = io.StringIO()
-        formatter_handler = logging.StreamHandler(stream)
-        formatter_handler.setFormatter(JSONFormatter())
-        test_logger = logging.getLogger("open_connection.test_formatter")
-        test_logger.addHandler(formatter_handler)
-        test_logger.setLevel(logging.INFO)
-        test_logger.propagate = False
-        self.addCleanup(test_logger.removeHandler, formatter_handler)
+        service_logger = logging.getLogger("open_connection")
+        json_handlers = [h for h in service_logger.handlers if isinstance(h.formatter, JSONFormatter)]
+        self.assertTrue(json_handlers, "configure_logger should have attached a JSON handler")
+        original_streams = [(h, h.stream) for h in json_handlers]
+        for json_handler in json_handlers:
+            json_handler.setStream(stream)
 
-        StructuredLoggerAdapter(
-            test_logger,
-            {"jobId": JOB_ID, "connectionId": CONNECTION_ID, "stage": "store_connection"},
-        ).info("probe")
+        def restore() -> None:
+            for json_handler, original in original_streams:
+                json_handler.setStream(original)
 
-        line = json.loads(stream.getvalue().strip())
-        self.assertEqual(line["jobId"], JOB_ID)
-        self.assertEqual(line["connectionId"], CONNECTION_ID)
-        self.assertEqual(line["stage"], "store_connection")
-        self.assertEqual(line["message"], "probe")
+        self.addCleanup(restore)
+        return stream
+
+    def test_json_line_has_the_shared_contract_fields(self) -> None:
+        """Test that a captured line is JSON with timestamp, level, service, jobId and message."""
+        stream = self._capture_json_lines()
+
+        self._invoke()
+
+        first_line = json.loads(stream.getvalue().splitlines()[0])
+        self.assertEqual(
+            set(first_line),
+            {"timestamp", "level", "service", "jobId", "message"},
+        )
+        self.assertEqual(first_line["service"], "open_connection")
+        self.assertEqual(first_line["jobId"], JOB_ID)
+        self.assertEqual(first_line["message"], "WebSocket connection attempt")
+
+    def test_whitespace_only_job_id_is_logged_as_unknown_and_rejected(self) -> None:
+        """Test that a blank jobId is logged as "unknown" while the response stays 400."""
+        with self.assertLogs("open_connection", level="INFO") as captured:
+            response = self._invoke(_make_event(job_id="   "))
+
+        self.assertEqual(response["statusCode"], 400)
+        self.assertEqual(captured.records[0].jobId, "unknown")
+
+    def test_missing_job_id_is_attempt_logged_as_unknown_before_400(self) -> None:
+        """Test that a missing jobId still logs the connection attempt, with jobId "unknown"."""
+        with self.assertLogs("open_connection", level="INFO") as captured:
+            response = self._invoke(_make_event(job_id=None))
+
+        self.assertEqual(response["statusCode"], 400)
+        self.assertEqual(captured.records[0].getMessage(), "WebSocket connection attempt")
+        self.assertEqual(captured.records[0].jobId, "unknown")
+
+    def test_query_job_id_is_logged_unmodified_when_job_is_not_found(self) -> None:
+        """Test that a non-blank jobId is logged as sent, also when the job is rejected with 404."""
+        self.jobs_table.update_item.side_effect = _conditional_check_failed()
+        sent_job_id = "no-such-job"
+
+        with self.assertLogs("open_connection", level="INFO") as captured:
+            response = self._invoke(_make_event(job_id=sent_job_id))
+
+        self.assertEqual(response["statusCode"], 404)
+        self.assertEqual(captured.records[0].jobId, sent_job_id)
+
+    def test_query_job_id_is_logged_before_400_when_connection_id_is_missing(self) -> None:
+        """Test that the attempt is logged with the query jobId when validation fails."""
+        with self.assertLogs("open_connection", level="INFO") as captured:
+            response = self._invoke(_make_event(job_id=JOB_ID, connection_id=None))
+
+        self.assertEqual(response["statusCode"], 400)
+        self.assertEqual(captured.records[0].getMessage(), "WebSocket connection attempt")
+        self.assertEqual(captured.records[0].jobId, JOB_ID)
 
 
 class TestHelpers(unittest.TestCase):

@@ -66,21 +66,21 @@ instead.
 
 ## Logging
 
-The handler emits structured (JSON) logs to CloudWatch for observability and debugging.
-Each log line is a JSON object with:
+The handler logs through the shared `miniature_logging` package (`configure_logger("upload")`).
+Each log line is one JSON object with:
 
 - `timestamp`: ISO-8601 UTC timestamp
 - `level`: `INFO`, `WARNING`, or `ERROR`
-- `jobId`: Request correlation ID (extracted from `jobId` query param or body field; defaults to `"unknown"` if not provided)
-- `stage`: Lifecycle stage (one of: `parse_input`, `put_item`, `error`)
+- `service`: always `"upload"`
+- `jobId`: the generated folder id (the `folder` in the 200 response), set from the first line of the invocation. Only the `parse_event` warnings, which have no id, log `"unknown"`. A `jobId` sent by the client is not used.
 - `message`: Human-readable log text
 
 **Example logs** (one per line):
 
 ```json
-{"timestamp": "2026-07-06T10:30:00.123456+00:00", "level": "INFO", "jobId": "unknown", "stage": "parse_input", "message": "Starting upload handler"}
-{"timestamp": "2026-07-06T10:30:00.124567+00:00", "level": "INFO", "jobId": "abc-def-ghi", "stage": "parse_input", "message": "Successfully parsed input event"}
-{"timestamp": "2026-07-06T10:30:00.125678+00:00", "level": "INFO", "jobId": "abc-def-ghi", "stage": "put_item", "message": "Successfully generated 1 presigned upload URL"}
+{"timestamp": "2026-07-06T10:30:00.123456+00:00", "level": "INFO", "service": "upload", "jobId": "11111111-1111-1111-1111-111111111111", "message": "Starting upload handler"}
+{"timestamp": "2026-07-06T10:30:00.124567+00:00", "level": "INFO", "service": "upload", "jobId": "11111111-1111-1111-1111-111111111111", "message": "Successfully parsed input event"}
+{"timestamp": "2026-07-06T10:30:00.125678+00:00", "level": "INFO", "service": "upload", "jobId": "11111111-1111-1111-1111-111111111111", "message": "Successfully generated 1 presigned upload URL"}
 ```
 
 Logs can be filtered by `jobId` in CloudWatch to trace the entire request lifecycle.
@@ -115,7 +115,6 @@ pip install -r requirements-dev.txt
 pytest -v
 ```
 
-Expected output: `93 passed, 2 skipped` (2 skipped tests are placeholders for future features).
 
 #### Running tests
 
@@ -130,7 +129,7 @@ pytest -v
 pytest tests/test_input_validation.py
 
 # Run a specific test case
-pytest tests/test_handler_integration.py::TestPresignedUrlGeneration::test_generates_four_presigned_urls_on_success
+pytest tests/test_handler.py::TestLambdaUploadHandler::test_generates_one_url_in_uuid_folder
 
 # Run with coverage report
 pytest --cov=handler --cov-report=html
@@ -155,10 +154,8 @@ python verify_tests.py
 Tests are organized by responsibility:
 
 - **`tests/test_input_validation.py`** — Request parsing, file name sanitization, parameter precedence (query string vs JSON body), content type parsing, jobId extraction, expires-in validation
-- **`tests/test_handler_integration.py`** — Full end-to-end handler flow, presigned URL generation (HTTP 200, 500), error handling, CORS headers
-- **`tests/test_logging.py`** — Structured JSON logging format, timestamp ISO-8601 UTC format, jobId/stage context injection, error logging (logs do not contain presigned URLs)
-- **`tests/test_s3_listing.py`** — Placeholder for future S3 image listing validation (TASK-03, HTTP 422) — currently skipped
-- **`tests/test_dynamodb_write.py`** — Placeholder for future DynamoDB job record creation (TASK-04, HTTP 201) — currently skipped
+- **`tests/test_handler.py`** — Handler flow (HTTP 200, 500), error handling, CORS headers, and the JSON log lines of a handler run (generated jobId from the first line, `service: "upload"`, no `stage`)
+- **`tests/test_logging.py`** — Shared logger wiring: logger named `upload`, the five JSON keys, `"unknown"` jobId on parse warnings, no presigned URL in logs
 - **`tests/conftest.py`** — Shared pytest fixtures: `aws_credentials`, `sample_job_id`, `sample_event`, `sample_upload_confirmation_event`, `sample_job_record`
 
 #### Mocking & Fixtures
@@ -202,7 +199,7 @@ def test_s3_error_handling(monkeypatch):
 - HTTP 500: Missing env vars, invalid config, S3 client errors
 - Request parsing: query strings, JSON body, body precedence, singular/plural parameters, list/scalar/comma-separated formats, Base64-encoded bodies
 - Input handling: file name sanitization (unsafe chars, path traversal, length limits), jobId extraction from query/body
-- Structured logging: JSON format, required fields, timestamp format, jobId/stage injection, stage transitions, error logging, security (no presigned URLs in logs)
+- Structured logging: JSON format, required fields, timestamp format, `service`/`jobId` fields, `"unknown"` jobId on parse warnings, error logging, security (no presigned URLs in logs)
 
 **Future Coverage** (TASK-03, TASK-04, TASK-05):
 - HTTP 201: DynamoDB job record creation for new jobs
@@ -287,14 +284,6 @@ def test_something():
         mock_uuid.return_value = uuid.UUID("11111111-1111-1111-1111-111111111111")
         # ... test code ...
 ```
-
-#### Future enhancements
-
-Once TASK-03 and TASK-04 are implemented:
-1. **test_s3_listing.py** will be activated for image presence validation
-2. **test_dynamodb_write.py** will be activated for job record creation
-3. **test_handler_integration.py** expanded to test 422 and 201 responses
-4. New section for full upload confirmation flow (TASK-05)
 
 ## Deployment (AWS)
 

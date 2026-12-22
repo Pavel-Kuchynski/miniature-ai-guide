@@ -250,7 +250,10 @@ not error and must not overwrite each other.
 
 ## Logging
 
-The handler uses the standard `logging` module (logger name `handler`). AWS and configuration
+The handler uses the shared `miniature_logging` package (`configure_logger("upload_confirmation")`).
+Each record is one JSON line with `timestamp`, `level`, `service` (`upload_confirmation`), `jobId`
+and `message`; `LOG_LEVEL` sets the level (default `INFO`). `jobId` is the job id once it is
+parsed and `unknown` for records logged before (a missing caller, a malformed body). AWS and configuration
 failures are logged at `ERROR`, with the exception attached as the failure detail. A missing
 caller identity, a malformed base64/JSON body, and a duplicate confirmation by a non-owner are
 logged at `WARNING`. Log lines never reach the response body.

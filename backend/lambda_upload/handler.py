@@ -9,14 +9,13 @@ import boto3
 from botocore.exceptions import ClientError, ParamValidationError
 
 from event_parser import (
-    extract_job_id,
     parse_event,
     parse_expires_in,
     sanitize_file_name,
 )
-from logging_config import StructuredLoggerAdapter, configure_logger
+from miniature_logging import StructuredLoggerAdapter, configure_logger
 
-logger = configure_logger(__name__)
+logger = configure_logger("upload")
 s3_client = boto3.client("s3")  # type: ignore[arg-type]
 
 
@@ -93,32 +92,26 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     """Create one pre-signed PUT URL in a UUID-based folder."""
     del context
 
-    job_id = extract_job_id(event or {})
-    log = StructuredLoggerAdapter(logger, {"jobId": job_id, "stage": "parse_input"})
-    logger.info("Starting upload handler", extra={"jobId": job_id, "stage": "parse_input"})
+    folder_id = str(uuid.uuid4())
+    log = StructuredLoggerAdapter(logger, {"jobId": folder_id})
+    log.info("Starting upload handler")
 
     bucket_name = os.getenv("UPLOAD_BUCKET_NAME")
     if not bucket_name:
-        error_log = StructuredLoggerAdapter(logger, {"jobId": job_id, "stage": "error"})
-        error_log.error("Missing required env var UPLOAD_BUCKET_NAME")
+        log.error("Missing required env var UPLOAD_BUCKET_NAME")
         return _response(500, {"error": "Server misconfiguration: UPLOAD_BUCKET_NAME is not set."})
 
     expires_in = parse_expires_in(os.getenv("UPLOAD_URL_EXPIRES_SECONDS", "900"))
     if expires_in is None:
-        error_log = StructuredLoggerAdapter(logger, {"jobId": job_id, "stage": "error"})
-        error_log.error("Invalid UPLOAD_URL_EXPIRES_SECONDS")
+        log.error("Invalid UPLOAD_URL_EXPIRES_SECONDS")
         return _response(500, {"error": "Server misconfiguration: UPLOAD_URL_EXPIRES_SECONDS is invalid."})
 
     file_names, content_types = parse_event(event or {})
     log.info("Successfully parsed input event")
 
-    folder_id = str(uuid.uuid4())
-    log = StructuredLoggerAdapter(logger, {"jobId": job_id, "stage": "put_item"})
-
     try:
         result = _generate_upload_urls(bucket_name, folder_id, file_names, content_types, expires_in, log)
         return _response(200, result)
     except (ClientError, ParamValidationError) as exc:
-        error_log = StructuredLoggerAdapter(logger, {"jobId": job_id, "stage": "error"})
-        error_log.error(f"Failed to create upload URL: {exc}")
+        log.error("Failed to create upload URL: %s", exc)
         return _response(500, {"error": "Failed to create upload URL."})
