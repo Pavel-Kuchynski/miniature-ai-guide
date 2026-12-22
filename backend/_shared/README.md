@@ -1,8 +1,9 @@
 # Shared logging (`miniature_logging`)
 
 Python package with the JSON logging that the Lambda handlers share. It is bundled
-into every Lambda asset by `PythonLambda`. The `paint`, `bedrock`, `result` and `start_job`
-handlers use it; the remaining handlers follow in #145 (see "Status").
+into every Lambda asset by `PythonLambda`. All eight handlers use it: `paint`, `bedrock`, `result`, `start_job`, `lambda_upload` (service
+`upload`), `upload-confirmation` (service `upload_confirmation`), `open_connection` and
+`close_connection` (see "Status").
 
 ## API
 
@@ -69,15 +70,16 @@ propagating record would be printed twice. The trade-off: pytest's `caplog` fixt
 the root logger and does not see these records. In tests, attach your own handler to the service
 logger (see the `base_logger` fixture in
 `backend/_shared/tests/test_structured_logger_adapter.py`), or set `logger.propagate = True` for the
-test. Handler tests of the migrated modules (`paint`, `bedrock`, `result`, `start_job`) use a
+test. Handler tests of `paint`, `bedrock`, `result`, `start_job` and `upload-confirmation` use a
 per-module `log_records` fixture in their `conftest.py`, because `propagate=False` hides the
 records from `caplog`.
 
 ## Status
 
 The package is bundled into every Lambda asset (and its content is part of the asset hash).
-Four handlers use it (#144): `paint`, `bedrock`, `result` and `start_job`. The remaining three
-(`lambda_upload`, `open_connection` and `close_connection`) are migrated in #145.
+All eight handlers use it. Service names: `paint`, `bedrock`, `result`, `start_job`, `upload`
+(`lambda_upload`), `upload_confirmation`, `open_connection` and `close_connection`. Each handler
+passes its name explicitly to `configure_logger`.
 
 ## Tests
 

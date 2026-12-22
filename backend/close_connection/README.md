@@ -84,10 +84,11 @@ Connection metadata lives in the same table as job data (`JOBS_TABLE_NAME`), key
 Every log line is a single JSON object with these fields:
 - `timestamp`: ISO-8601 UTC timestamp
 - `level`: INFO, WARNING, or ERROR
+- `service`: always `close_connection`
 - `jobId`: Job correlation ID. `"unknown"` until the job has been resolved.
-- `connectionId`: WebSocket connection ID from the event. Always set once step 1 succeeds.
-- `stage`: `parse_input`, `remove_connection`, or `error`
 - `message`: Human-readable text
+
+`connectionId` is set on every record as a `LogRecord` attribute (`"unknown"` if the event had none; bound first, `jobId` is added after the lookup), but the shared formatter does not write it into the JSON line.
 
 Error responses never include exception details (AWS account IDs, role names, table names). Details are
 logged internally.
@@ -163,10 +164,7 @@ metrics and logs rather than for the client.
   **Note:** The `dynamodb` resource is created inside `lambda_handler()` after input and configuration checks,
   so tests can patch `boto3.resource` without AWS credentials or region at import time.
 
-- `logging_config.py` — Structured JSON logging. Identical copy of the file in `backend/open_connection`.
-  - `JSONFormatter` — Formats logs as single-line JSON objects with `jobId`, `connectionId` and `stage`.
-  - `StructuredLoggerAdapter` — Binds `jobId`, `connectionId` and `stage` to every record it emits.
-  - `configure_logger(name)` — Returns a configured logger instance.
+- Logging comes from the shared `miniature_logging` package (`backend/_shared`, bundled into the Lambda asset); `handler.py` calls `configure_logger("close_connection")` and binds `connectionId`, then `jobId` after the lookup, with `StructuredLoggerAdapter`. There is no module-local logging file.
 
 - `tests/test_handler.py` — `unittest` suite with mocked `boto3` resources. Covers the handler contract,
   the GSI lookup and integrity checks, the conditional REMOVE (including the stale-disconnect no-op),

@@ -13,11 +13,13 @@ from botocore.exceptions import ClientError
 
 # Ensure imports work when running tests from repository root.
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
-if str(PROJECT_ROOT) not in sys.path:
-    sys.path.insert(0, str(PROJECT_ROOT))
+SHARED_ROOT = PROJECT_ROOT.parent / "_shared"
+for path in (PROJECT_ROOT, SHARED_ROOT):
+    if str(path) not in sys.path:
+        sys.path.insert(0, str(path))
 
 import handler
-from logging_config import JSONFormatter
+from miniature_logging import JSONFormatter
 
 
 class TestLambdaUploadHandler(unittest.TestCase):
@@ -188,38 +190,25 @@ class TestStructuredLogging(unittest.TestCase):
     """Tests for structured JSON logging functionality."""
 
     def _capture_logs(self, test_func) -> str:
-        """Helper to capture log output during a test function.
-
-        Args:
-            test_func: A callable that triggers logging.
-
-        Returns:
-            The captured log output as a string.
-        """
+        """Run test_func and return what the "upload" logger wrote."""
         log_stream = io.StringIO()
         test_handler = logging.StreamHandler(log_stream)
         test_handler.setFormatter(JSONFormatter())
 
-        original_handlers = handler.logger.handlers[:]
-        handler.logger.handlers = [test_handler]
-        handler.logger.setLevel(logging.INFO)
+        upload_logger = logging.getLogger("upload")
+        original_handlers = upload_logger.handlers[:]
+        upload_logger.handlers = [test_handler]
+        upload_logger.setLevel(logging.INFO)
 
         try:
             test_func()
         finally:
-            handler.logger.handlers = original_handlers
+            upload_logger.handlers = original_handlers
 
         return log_stream.getvalue()
 
     def _parse_json_logs(self, log_output: str) -> list:
-        """Parse JSON log lines from raw log output.
-
-        Args:
-            log_output: Raw log output with one JSON object per line.
-
-        Returns:
-            List of parsed log dicts.
-        """
+        """Parse JSON log lines from raw log output."""
         logs = []
         for line in log_output.strip().split("\n"):
             if line:
@@ -229,211 +218,126 @@ class TestStructuredLogging(unittest.TestCase):
                     self.fail(f"Invalid JSON in log line: {line}")
         return logs
 
-    def test_successful_request_logs_json_with_required_fields(self) -> None:
-        """Verify successful request logs contain all required JSON fields."""
-        fixed_uuid = uuid.UUID("11111111-1111-1111-1111-111111111111")
-        job_id = "test-job-123"
-
-        event = {
-            "queryStringParameters": {"jobId": job_id},
-            "body": json.dumps(
-                {
-                    "fileNames": ["a.png", "b.png", "c.png", "d.png"],
-                    "contentTypes": ["image/png"] * 4,
-                }
-            ),
-        }
+    def _run_handler(self, event, side_effect=("url1",)):
+        """Run the handler with a bucket set; return (response, logs)."""
+        responses = []
 
         def test_func():
             with patch.dict(
                 "os.environ",
                 {"UPLOAD_BUCKET_NAME": "test-bucket"},
                 clear=True,
-            ), patch("handler.uuid.uuid4", return_value=fixed_uuid), patch.object(
+            ), patch.object(
                 handler.s3_client,
                 "generate_presigned_url",
-                side_effect=["url1"],
+                side_effect=side_effect,
             ):
-                handler.lambda_handler(event, None)
+                responses.append(handler.lambda_handler(event, None))
 
-        log_output = self._capture_logs(test_func)
-        logs = self._parse_json_logs(log_output)
+        logs = self._parse_json_logs(self._capture_logs(test_func))
+        return responses[0], logs
 
-        self.assertGreaterEqual(len(logs), 2, "Expected at least 2 log lines")
+    def test_logger_is_named_upload(self) -> None:
+        """The module logger is the shared logger named "upload"."""
+        self.assertIs(handler.logger.logger, logging.getLogger("upload"))
 
-        # Verify all logs have the correct jobId (extracted immediately at handler start).
+    def test_first_record_uses_generated_job_id(self) -> None:
+        """The first record already carries the folder id as jobId."""
+        event = {"body": json.dumps({"fileNames": ["a.png"]})}
+
+        response, logs = self._run_handler(event)
+
+        folder = json.loads(response["body"])["folder"]
+        self.assertEqual(logs[0]["message"], "Starting upload handler")
+        self.assertEqual(logs[0]["jobId"], folder)
         for log in logs:
-            self.assertEqual(log["jobId"], job_id)
-            self.assertIn("timestamp", log)
-            self.assertIn("level", log)
-            self.assertIn("stage", log)
-            self.assertIn("message", log)
-            self.assertIn(log["level"], ["INFO", "WARNING", "ERROR"])
+            self.assertEqual(log["jobId"], folder)
 
-        # Verify first log is from parse_input stage.
-        self.assertEqual(logs[0]["stage"], "parse_input")
+    def test_records_have_shared_json_contract(self) -> None:
+        """Each line has the five shared keys and no stage key."""
+        event = {"body": json.dumps({"fileNames": ["a.png"]})}
 
-    def test_error_case_logs_error_stage_with_full_details(self) -> None:
-        """Verify error case logs with error stage and exception details."""
-        job_id = "error-job-456"
+        _, logs = self._run_handler(event)
+
+        self.assertGreaterEqual(len(logs), 2)
+        for log in logs:
+            self.assertEqual(
+                {"timestamp", "level", "service", "jobId", "message"},
+                set(log),
+            )
+            self.assertEqual(log["service"], "upload")
+
+    def test_client_job_id_is_not_used_for_logging(self) -> None:
+        """A jobId sent by the client does not replace the folder id."""
         event = {
-            "queryStringParameters": {"jobId": job_id},
-            "body": json.dumps({"fileNames": ["test.png"]}),
-        }
-
-        def test_func():
-            with patch.dict(
-                "os.environ",
-                {"UPLOAD_BUCKET_NAME": "test-bucket"},
-                clear=True,
-            ), patch.object(
-                handler.s3_client,
-                "generate_presigned_url",
-                side_effect=ClientError(
-                    error_response={"Error": {"Code": "NoSuchBucket", "Message": "bucket not found"}},
-                    operation_name="PutObject",
-                ),
-            ):
-                handler.lambda_handler(event, None)
-
-        log_output = self._capture_logs(test_func)
-        logs = self._parse_json_logs(log_output)
-
-        # Find error log.
-        error_logs = [log for log in logs if log["level"] == "ERROR"]
-        self.assertGreater(len(error_logs), 0, "Expected at least one ERROR log")
-
-        error_log = error_logs[0]
-        self.assertEqual(error_log["jobId"], job_id)
-        self.assertEqual(error_log["stage"], "error")
-        # Verify exception details are in the message
-        self.assertIn("NoSuchBucket", error_log["message"])
-
-    def test_job_id_extracted_from_query_params(self) -> None:
-        """Verify jobId is correctly extracted from query parameters."""
-        job_id = "query-job-789"
-        event = {"queryStringParameters": {"jobId": job_id}}
-
-        def test_func():
-            with patch.dict(
-                "os.environ",
-                {"UPLOAD_BUCKET_NAME": "test-bucket"},
-                clear=True,
-            ), patch.object(
-                handler.s3_client,
-                "generate_presigned_url",
-                side_effect=["url1"],
-            ):
-                handler.lambda_handler(event, None)
-
-        log_output = self._capture_logs(test_func)
-        logs = self._parse_json_logs(log_output)
-
-        # All logs after the first should have the extracted jobId.
-        for log in logs[1:]:
-            self.assertEqual(log["jobId"], job_id)
-
-    def test_job_id_extracted_from_body(self) -> None:
-        """Verify jobId is correctly extracted from JSON body."""
-        job_id = "body-job-xyz"
-        event = {
-            "body": json.dumps({"jobId": job_id, "fileNames": ["test.png"]})
-        }
-
-        def test_func():
-            with patch.dict(
-                "os.environ",
-                {"UPLOAD_BUCKET_NAME": "test-bucket"},
-                clear=True,
-            ), patch.object(
-                handler.s3_client,
-                "generate_presigned_url",
-                side_effect=["url1"],
-            ):
-                handler.lambda_handler(event, None)
-
-        log_output = self._capture_logs(test_func)
-        logs = self._parse_json_logs(log_output)
-
-        # All logs after the first should have the extracted jobId.
-        for log in logs[1:]:
-            self.assertEqual(log["jobId"], job_id)
-
-    def test_missing_job_id_defaults_to_unknown(self) -> None:
-        """Verify missing jobId defaults to 'unknown' throughout."""
-        event = {"body": json.dumps({"fileNames": ["test.png"]})}
-
-        def test_func():
-            with patch.dict(
-                "os.environ",
-                {"UPLOAD_BUCKET_NAME": "test-bucket"},
-                clear=True,
-            ), patch.object(
-                handler.s3_client,
-                "generate_presigned_url",
-                side_effect=["url1"],
-            ):
-                handler.lambda_handler(event, None)
-
-        log_output = self._capture_logs(test_func)
-        logs = self._parse_json_logs(log_output)
-
-        # First log should have "unknown" (pre-parse).
-        self.assertEqual(logs[0]["jobId"], "unknown")
-
-        # All subsequent logs should also have "unknown" since jobId wasn't provided.
-        for log in logs[1:]:
-            self.assertEqual(log["jobId"], "unknown")
-
-    def test_log_contains_count_not_full_urls(self) -> None:
-        """Verify success log contains count, not full URLs."""
-        job_id = "count-job-123"
-        event = {
-            "queryStringParameters": {"jobId": job_id},
+            "queryStringParameters": {"jobId": "client-job"},
             "body": json.dumps({"fileNames": ["a.png"]}),
         }
 
-        def test_func():
-            with patch.dict(
-                "os.environ",
-                {"UPLOAD_BUCKET_NAME": "test-bucket"},
-                clear=True,
-            ), patch.object(
-                handler.s3_client,
-                "generate_presigned_url",
-                side_effect=["url1"],
-            ):
-                handler.lambda_handler(event, None)
+        response, logs = self._run_handler(event)
 
-        log_output = self._capture_logs(test_func)
-        logs = self._parse_json_logs(log_output)
+        folder = json.loads(response["body"])["folder"]
+        for log in logs:
+            self.assertEqual(log["jobId"], folder)
 
-        # Find success log mentioning URL count.
+    def test_parse_event_warning_logs_unknown_job_id(self) -> None:
+        """A parse warning has no job id and logs "unknown"."""
+        event = {"body": "{not json", "isBase64Encoded": False}
+
+        _, logs = self._run_handler(event)
+
+        warnings = [log for log in logs if log["level"] == "WARNING"]
+        self.assertEqual(len(warnings), 1)
+        self.assertEqual(warnings[0]["jobId"], "unknown")
+        self.assertEqual(warnings[0]["service"], "upload")
+
+    def test_error_case_logs_error_with_job_id(self) -> None:
+        """A failed presign logs an ERROR with the folder id."""
+        event = {"body": json.dumps({"fileNames": ["test.png"]})}
+        error = ClientError(
+            error_response={
+                "Error": {"Code": "NoSuchBucket", "Message": "bucket not found"}
+            },
+            operation_name="PutObject",
+        )
+
+        response, logs = self._run_handler(event, side_effect=error)
+
+        self.assertEqual(response["statusCode"], 500)
+        error_logs = [log for log in logs if log["level"] == "ERROR"]
+        self.assertEqual(len(error_logs), 1)
+        self.assertEqual(error_logs[0]["jobId"], logs[0]["jobId"])
+        self.assertIn("NoSuchBucket", error_logs[0]["message"])
+
+    def test_log_contains_count_not_full_urls(self) -> None:
+        """The success log has the count, not the presigned URL."""
+        event = {"body": json.dumps({"fileNames": ["a.png"]})}
+
+        _, logs = self._run_handler(event)
+
         success_logs = [
-            log for log in logs
-            if "generated" in log["message"].lower() and "1" in log["message"]
+            log for log in logs if "generated" in log["message"].lower()
         ]
-        self.assertGreater(len(success_logs), 0)
+        self.assertEqual(len(success_logs), 1)
+        self.assertIn("1", success_logs[0]["message"])
+        for log in logs:
+            self.assertNotIn("url1", log["message"])
+            self.assertNotIn("http", log["message"].lower())
 
-        success_log = success_logs[0]
-        self.assertNotIn("url1", success_log["message"])
-        self.assertNotIn("url2", success_log["message"])
-        self.assertNotIn("http", success_log["message"].lower())
-
-    def test_env_var_error_logs_with_error_stage(self) -> None:
-        """Verify environment variable errors log with error stage."""
+    def test_env_var_error_logs_error_with_generated_job_id(self) -> None:
+        """A missing bucket variable logs an ERROR with a uuid jobId."""
 
         def test_func():
             with patch.dict("os.environ", {}, clear=True):
                 handler.lambda_handler({}, None)
 
-        log_output = self._capture_logs(test_func)
-        logs = self._parse_json_logs(log_output)
+        logs = self._parse_json_logs(self._capture_logs(test_func))
 
-        # Should have error logs.
         error_logs = [log for log in logs if log["level"] == "ERROR"]
-        self.assertGreater(len(error_logs), 0)
-        self.assertEqual(error_logs[0]["stage"], "error")
+        self.assertEqual(len(error_logs), 1)
+        self.assertEqual(
+            str(uuid.UUID(error_logs[0]["jobId"])), error_logs[0]["jobId"]
+        )
 
 
 if __name__ == "__main__":

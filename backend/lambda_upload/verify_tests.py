@@ -13,6 +13,7 @@ def main() -> int:
     """Verify test suite."""
     module_root = Path(__file__).parent
     sys.path.insert(0, str(module_root))
+    sys.path.append(str(module_root.parent / "_shared"))
 
     print("=" * 70)
     print("Test Suite Verification")
@@ -24,7 +25,6 @@ def main() -> int:
         import handler
         print("   ✓ handler module imported successfully")
         print(f"   - lambda_handler: {callable(handler.lambda_handler)}")
-        print(f"   - JSONFormatter: {hasattr(handler, 'JSONFormatter')}")
         print(f"   - StructuredLoggerAdapter: {hasattr(handler, 'StructuredLoggerAdapter')}")
     except Exception as e:  # noqa: BLE001 - helper script reports any import failure
         print(f"   ✗ Failed to import handler: {e}")
@@ -45,10 +45,8 @@ def main() -> int:
     print("\n3. Checking test modules...")
     test_files = [
         "test_input_validation",
-        "test_handler_integration",
+        "test_handler",
         "test_logging",
-        "test_s3_listing",
-        "test_dynamodb_write",
     ]
 
     for test_file in test_files:

@@ -40,7 +40,7 @@ Frontend (S3 static hosting, Cognito login)
 | `backend/paint/`            | SQS-triggered Lambda: generates the painted image with OpenAI, stores it in S3 (`painted_images/<jobId>/image_0.png`), sets status "PAINTED", notifies the guide-creation queue and then sends a best-effort `{jobId, status: "PAINTED"}` "image ready" message to the result queue; on failure sets "FAILED" and sends a message to the result queue.|
 | `backend/bedrock/`          | SQS-triggered Lambda: sends the painted image to Amazon Bedrock for the colour list, stores `result.json`, notifies the result queue and sets status "COMPLETED".|
 | `backend/result/`           | SQS-triggered Lambda: on "PAINTED" presigns only the painted image and pushes it to the client's WebSocket; on "COMPLETED" enriches the colour list with the nearest Vallejo paints (`result_vallejo.json`), creates presigned URLs and pushes the result; on "FAILED" forwards the failure.|
-| `backend/_shared/`          | Shared JSON logging package `miniature_logging` (`configure_logger(service)`, `JSONFormatter`, `StructuredLoggerAdapter`): one JSON line per record with `timestamp`, `level`, `service`, `jobId`, `message`; `LOG_LEVEL` read per call, `propagate=False`. Bundled into every Lambda asset; `paint`, `bedrock`, `result` and `start_job` use it; the other three handlers follow in #145.|
+| `backend/_shared/`          | Shared JSON logging package `miniature_logging` (`configure_logger(service)`, `JSONFormatter`, `StructuredLoggerAdapter`): one JSON line per record with `timestamp`, `level`, `service`, `jobId`, `message`; `LOG_LEVEL` read per call, `propagate=False`. Bundled into every Lambda asset; all eight handlers use it (service names `paint`, `bedrock`, `result`, `start_job`, `upload`, `upload_confirmation`, `open_connection`, `close_connection`).|
 | `frontend/`                 | S3-hosted static web app (vanilla JavaScript + Vite) for user interaction: Cognito sign-in, upload one image, start generation, and view the painted image and Vallejo colour list. Includes auth, API client, S3 upload, WebSocket updates, and validation modules.|
 | `infra/`                    | Python AWS CDK app (`dev` stage; `FoundationStack` holds the jobs table, four S3 buckets, three SQS queues with DLQs, the one shared CloudWatch log group (30 days, retained) that all eight Lambdas write to and the CloudFront distribution (OAC) in front of the frontend bucket; `ApiStack` holds the upload, upload-confirmation and start-job Lambdas behind an HTTP API with a Cognito JWT authorizer; `WebSocketApiStack` holds the open_connection/close_connection Lambdas behind a WebSocket API with `$connect`/`$disconnect` routes, no authorizer; `PipelineStack` holds the paint, bedrock and result Lambdas, each fed by one SQS queue, with the OpenAI secret read by name from `OPENAI_SECRET_NAME`; `FrontendStack` uploads `frontend/dist` to the CDK frontend bucket and invalidates the distribution; `MonitoringStack` holds ten CloudWatch alarms (three DLQ, Errors and Throttles of the paint/bedrock/result Lambdas, paint queue age; no SNS, no actions); both API stages write JSON access logs (30 days) to their own log groups, separate from the Lambda log group, which needs the API Gateway account CloudWatch role set by hand; `CDK_NAG=1` adds the cdk-nag checks to synth (report only); all Lambdas bundled with pip, no Docker) with its own `requirements*.txt`, `tests/` and `README.md`. The AWS account side (bootstrap, deploy and diff roles) is set up by hand; see `infra/README.md`.|
 | `.github/workflows/`        | `run_unit_tests.yml` (PR test matrix over `backend/*/tests` plus frontend tests), `deploy.yml` (the single CDK deploy: tests, then all CDK stacks, on merge to `main` and manual dispatch, gated by the `dev` environment), `infra_ci.yml` (PR gate for `infra/`, `frontend/` (built with placeholder `VITE_*` values before tests and synth) and for the eight backend modules it packages (`lambda_upload`, `upload-confirmation`, `start_job`, `open_connection`, `close_connection`, `paint`, `bedrock`, `result`): tests, `cdk synth`, a non-blocking cdk-nag report step, `cdk diff`), and `lint.yml` (PR gate: `ruff check` and `actionlint`).|
@@ -50,7 +50,7 @@ Frontend (S3 static hosting, Cognito login)
 - `backend/lambda_upload/` — Lambda function that issues one pre-signed S3 PUT URL for image upload, under a UUID-based `uploads/<uuid>/` prefix.
   - `handler.py` — the Lambda entry point (`lambda_handler`).
   - `event_parser.py` — event-parsing and sanitizing helpers.
-  - `tests/` — unittest suites, mock `boto3` S3 client.
+  - `tests/` — pytest suites, mock `boto3` S3 client.
   - `requirements.txt` — Lambda dependencies (`boto3`, `boto3-stubs[s3]`).
 
 ## CDK-first rule
@@ -121,20 +121,18 @@ secrets in AWS Secrets Manager. Pass only the secret name to the Lambda.
 ### Backend Lambdas
 #### `backend/<lambda_name>/`
 
-Test framework depends on the module. Newer modules (`upload-confirmation`, `start_job`, `paint`, `bedrock`, `result`) use `pytest` (with `moto` where AWS is faked);
-older ones (`lambda_upload`, `open_connection`, `close_connection`) use `unittest`. Use the command in the module's `README.md`.
+Test framework depends on the module. Most modules (`lambda_upload`, `upload-confirmation`, `start_job`, `paint`, `bedrock`, `result`) use `pytest` (with `moto` where AWS is faked);
+`open_connection` and `close_connection` use `unittest`. Use the command in the module's `README.md`.
 New modules use `pytest` (see the [new Lambda checklist](#new-lambda-checklist)).
 
 ```bash
 # Install dependencies (add requirements-dev.txt for pytest-based modules)
 pip install -r requirements.txt
 
-# unittest-based modules (e.g. lambda_upload)
+# unittest-based modules (open_connection, close_connection)
 python -m unittest discover -s tests
-python -m unittest tests.test_handler
-python -m unittest tests.test_handler.TestLambdaUploadHandler.test_generates_one_url_in_uuid_folder
 
-# pytest-based modules (e.g. paint)
+# pytest-based modules (e.g. paint, lambda_upload)
 pip install -r requirements-dev.txt
 pytest
 pytest tests/test_handler.py

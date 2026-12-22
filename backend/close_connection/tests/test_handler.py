@@ -15,11 +15,15 @@ from unittest.mock import MagicMock, patch
 from botocore.exceptions import ClientError
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+SHARED_ROOT = PROJECT_ROOT.parent / "_shared"
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
+# Appended, not inserted first: backend/_shared/tests is a package named `tests` too.
+if str(SHARED_ROOT) not in sys.path:
+    sys.path.append(str(SHARED_ROOT))
 
 import handler
-from logging_config import JSONFormatter, StructuredLoggerAdapter
+from miniature_logging import JSONFormatter
 
 JOBS_TABLE = "test-jobs"
 CONNECTION_ID = "conn-456"
@@ -332,39 +336,74 @@ class TestConditionalCheckFailedDetection(unittest.TestCase):
 class TestStructuredLogging(_HandlerTestCase):
     """Tests that log records carry the correlation fields."""
 
+    def _capture_json_lines(self) -> io.StringIO:
+        """Route the service logger's JSON handler to a buffer for the test's duration.
+
+        Returns:
+            Buffer that receives one JSON line per log record.
+        """
+        stream = io.StringIO()
+        service_logger = logging.getLogger("close_connection")
+        json_handlers = [h for h in service_logger.handlers if isinstance(h.formatter, JSONFormatter)]
+        self.assertTrue(json_handlers, "configure_logger should have attached a JSON handler")
+        original_streams = [(h, h.stream) for h in json_handlers]
+        for json_handler in json_handlers:
+            json_handler.setStream(stream)
+
+        def restore() -> None:
+            for json_handler, original in original_streams:
+                json_handler.setStream(original)
+
+        self.addCleanup(restore)
+        return stream
+
     def test_disconnect_log_records_carry_connection_id(self) -> None:
         """Test that every log record of a disconnect includes the connectionId."""
-        with self.assertLogs(handler.logger, level="INFO") as captured:
+        with self.assertLogs("close_connection", level="INFO") as captured:
             self._invoke()
 
         self.assertGreaterEqual(len(captured.records), 2)
         for record in captured.records:
             with self.subTest(message=record.getMessage()):
                 self.assertEqual(record.connectionId, CONNECTION_ID)
+
+    def test_job_id_is_unknown_before_the_lookup_and_resolved_after_it(self) -> None:
+        """Test that records before the job lookup log jobId "unknown" and later ones the real jobId."""
+        with self.assertLogs("close_connection", level="INFO") as captured:
+            self._invoke()
+
+        initiated = [r for r in captured.records if r.getMessage() == "WebSocket disconnection initiated"]
         completed = [r for r in captured.records if r.getMessage() == "Connection closed successfully"]
+        # The adapter binds jobId only after the lookup; the formatter writes "unknown" until then.
+        self.assertFalse(hasattr(initiated[0], "jobId"))
+        self.assertEqual(initiated[0].connectionId, CONNECTION_ID)
         self.assertEqual(completed[0].jobId, JOB_ID)
+        self.assertEqual(completed[0].connectionId, CONNECTION_ID)
 
-    def test_json_formatter_emits_connection_id_and_job_id(self) -> None:
-        """Test that the JSON line contains connectionId, jobId and stage as top-level keys."""
-        stream = io.StringIO()
-        formatter_handler = logging.StreamHandler(stream)
-        formatter_handler.setFormatter(JSONFormatter())
-        test_logger = logging.getLogger("close_connection.test_formatter")
-        test_logger.addHandler(formatter_handler)
-        test_logger.setLevel(logging.INFO)
-        test_logger.propagate = False
-        self.addCleanup(test_logger.removeHandler, formatter_handler)
+    def test_missing_connection_id_warning_logs_unknown_connection_id(self) -> None:
+        """Test that the rejected request is logged with connectionId "unknown" and no jobId."""
+        with self.assertLogs("close_connection", level="WARNING") as captured:
+            self._invoke(connection_id=None)
 
-        StructuredLoggerAdapter(
-            test_logger,
-            {"connectionId": CONNECTION_ID, "stage": "remove_connection"},
-        ).info("probe")
+        self.assertEqual(captured.records[0].connectionId, "unknown")
+        self.assertFalse(hasattr(captured.records[0], "jobId"))
 
-        line = json.loads(stream.getvalue().strip())
-        self.assertEqual(line["connectionId"], CONNECTION_ID)
-        self.assertEqual(line["jobId"], "unknown")
-        self.assertEqual(line["stage"], "remove_connection")
-        self.assertEqual(line["message"], "probe")
+    def test_json_line_has_the_shared_contract_fields(self) -> None:
+        """Test that a captured line is JSON with timestamp, level, service, jobId and message."""
+        stream = self._capture_json_lines()
+
+        self._invoke()
+
+        lines = [json.loads(line) for line in stream.getvalue().splitlines()]
+        first_line, last_line = lines[0], lines[-1]
+        self.assertEqual(
+            set(first_line),
+            {"timestamp", "level", "service", "jobId", "message"},
+        )
+        self.assertEqual(first_line["service"], "close_connection")
+        self.assertEqual(first_line["jobId"], "unknown")
+        self.assertEqual(first_line["message"], "WebSocket disconnection initiated")
+        self.assertEqual(last_line["jobId"], JOB_ID)
 
 
 if __name__ == "__main__":

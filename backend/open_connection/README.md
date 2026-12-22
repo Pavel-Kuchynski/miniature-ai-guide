@@ -163,10 +163,11 @@ This is a server-side fault, so it is not reported as 401; the client may retry.
 Every log line is a single JSON object:
 - `timestamp`: ISO-8601 UTC timestamp
 - `level`: INFO, WARNING or ERROR
-- `jobId`: Job correlation ID. `"unknown"` if the request had no valid `jobId`.
-- `connectionId`: WebSocket connection ID. `"unknown"` if the request had no valid `connectionId`.
-- `stage`: `parse_input`, `authenticate`, `store_connection` or `error`
+- `service`: always `open_connection`
+- `jobId`: Job correlation ID, the `jobId` query value as sent. `"unknown"` if it is missing or blank (the request is rejected with 400).
 - `message`: Human-readable text
+
+`connectionId` is set on every record as a `LogRecord` attribute (`"unknown"` if the request had no `connectionId`), but the shared formatter does not write it into the JSON line.
 
 Tokens (neither the ID token nor the access token) are never logged. JWT rejection reasons are logged at INFO; infrastructure failures (configuration, JWKS, DynamoDB) at ERROR.
 
@@ -196,16 +197,13 @@ Tokens (neither the ID token nor the access token) are never logged. JWT rejecti
   **Note:** The `dynamodb` resource is created inside `lambda_handler()` after all input and configuration checks,
   so tests can patch `boto3.resource` without AWS credentials or region at import time.
 
-- `logging_config.py` — Structured JSON logging. Identical copy of the file in `backend/close_connection`.
-  - `JSONFormatter` — Formats logs as single-line JSON objects with `jobId`, `connectionId` and `stage`.
-  - `StructuredLoggerAdapter` — Binds those fields to every record it emits.
-  - `configure_logger(name)` — Returns a configured logger instance.
+- Logging comes from the shared `miniature_logging` package (`backend/_shared`, bundled into the Lambda asset); `handler.py` calls `configure_logger("open_connection")` and binds `jobId` and `connectionId` with `StructuredLoggerAdapter`. There is no module-local logging file.
 
-- `tests/test_handler.py` — `unittest` suite (36 tests). Test tokens are real RS256 JWTs signed with throwaway keys
+- `tests/test_handler.py` — `unittest` suite (40 tests). Test tokens are real RS256 JWTs signed with throwaway keys
   generated at import time and verified by python-jose; the JWKS is served by a patched `requests.get`.
   Covers ownership (attach, owner mismatch, missing job), request validation, configuration errors (500, not 401),
   each token-rejection case, the `at_hash` check against `accessToken` (match, missing, mismatch, no `at_hash`),
-  JWKS failures (503), kid refresh and its rate limit, caching, log correlation, and that neither token is ever logged.
+  JWKS failures (503), kid refresh and its rate limit, caching, log correlation (service name, jobId "unknown" fallback, connectionId on the record), and that neither token is ever logged.
 
 - `requirements.txt` — Runtime dependencies:
   - `boto3`, `boto3-stubs[dynamodb]` — DynamoDB access and type stubs.
@@ -286,7 +284,7 @@ See "Cognito Key Handling" above. The cache lives in process memory; a cold star
 ### Error Responses & Logging
 
 - Error responses carry only a generic error code and message. Details are logged at ERROR or INFO for internal debugging.
-- Logs carry `jobId`, `connectionId` and `stage`, never tokens or `Authorization` material. CloudWatch Logs access should be restricted to operators.
+- Logs carry `jobId` (and `connectionId` on the record), never tokens or `Authorization` material. CloudWatch Logs access should be restricted to operators.
 
 ### Secrets
 

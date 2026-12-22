@@ -12,9 +12,9 @@ from typing import Any
 import boto3
 from botocore.exceptions import ClientError
 
-from logging_config import StructuredLoggerAdapter, configure_logger
+from miniature_logging import StructuredLoggerAdapter, configure_logger
 
-logger = configure_logger(__name__)
+logger = configure_logger("close_connection")
 
 # GSI on the JOBS table with connectionId as its partition key. Required for the lookup below;
 # a full table scan per disconnect would not scale.
@@ -159,9 +159,7 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     connection_id = request_context.get("connectionId")
 
     if not connection_id or not isinstance(connection_id, str) or not connection_id.strip():
-        error_log = StructuredLoggerAdapter(
-            logger, {"connectionId": "unknown", "stage": "parse_input"}
-        )
+        error_log = StructuredLoggerAdapter(logger, {"connectionId": "unknown"})
         error_log.warning("Missing or empty connectionId")
         return _response(
             400,
@@ -171,17 +169,12 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
             },
         )
 
-    log = StructuredLoggerAdapter(
-        logger,
-        {"connectionId": connection_id, "stage": "parse_input"},
-    )
+    log = StructuredLoggerAdapter(logger, {"connectionId": connection_id})
     log.info("WebSocket disconnection initiated")
 
     jobs_table_name = os.getenv("JOBS_TABLE_NAME")
     if not jobs_table_name:
-        error_log = StructuredLoggerAdapter(
-            logger, {"connectionId": connection_id, "stage": "error"}
-        )
+        error_log = StructuredLoggerAdapter(logger, {"connectionId": connection_id})
         error_log.error("Missing JOBS_TABLE_NAME env var")
         return _response(
             500,
@@ -208,9 +201,7 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
             },
         )
     except ConnectionIndexIntegrityError as e:
-        error_log = StructuredLoggerAdapter(
-            logger, {"connectionId": connection_id, "stage": "error"}
-        )
+        error_log = StructuredLoggerAdapter(logger, {"connectionId": connection_id})
         error_log.error(f"Connection index integrity error: {e!s}")
         return _response(
             500,
@@ -220,9 +211,7 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
             },
         )
     except ClientError as e:
-        error_log = StructuredLoggerAdapter(
-            logger, {"connectionId": connection_id, "stage": "error"}
-        )
+        error_log = StructuredLoggerAdapter(logger, {"connectionId": connection_id})
         error_log.error(f"Failed to query jobs table: {e!s}")
         return _response(
             500,
@@ -234,7 +223,7 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
 
     log = StructuredLoggerAdapter(
         logger,
-        {"jobId": job_id, "connectionId": connection_id, "stage": "remove_connection"},
+        {"jobId": job_id, "connectionId": connection_id},
     )
     try:
         _remove_connection_from_dynamodb(
