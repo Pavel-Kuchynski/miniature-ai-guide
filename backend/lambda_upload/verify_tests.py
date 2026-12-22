@@ -70,18 +70,6 @@ def main() -> int:
             print(f"   ✗ {req_file} not found")
             return 1
 
-    # 5. Check documentation files
-    print("\n5. Checking documentation...")
-    doc_files = ["README.md"]
-    for doc_file in doc_files:
-        doc_path = module_root / doc_file
-        if doc_path.exists():
-            size = doc_path.stat().st_size
-            print(f"   ✓ {doc_file} exists ({size} bytes)")
-        else:
-            print(f"   ✗ {doc_file} not found")
-            return 1
-
     print("\n" + "=" * 70)
     print("✓ All verifications passed!")
     print("=" * 70)

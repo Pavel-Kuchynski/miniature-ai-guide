@@ -100,8 +100,7 @@ export function putFileToUrl(url, file, { onProgress, signal } = {}) {
       // because the S3 bucket has no (or an incomplete) CORS configuration
       // for the browser origin making the request — that's a bucket-level
       // setting, independent of the presigned URL itself, and can't be fixed
-      // from this client code. See frontend/README.md / hand off to
-      // infra for the required S3 CORS configuration:
+      // from this client code. Check these S3 CORS settings in the infrastructure.
       //   AllowedOrigins: ["http://localhost:5173", "<deployed frontend origin>"]
       //   AllowedMethods: ["PUT"]
       //   AllowedHeaders: ["Content-Type"]

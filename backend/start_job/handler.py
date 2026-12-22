@@ -564,7 +564,7 @@ def lambda_handler(event: dict[str, Any], context: Any) -> dict[str, Any]:
     except BotoCoreError:
         # Not reverted: the write may have landed, and a revert conditional only on
         # IN_PROGRESS could undo a state a concurrent request has since won. The job may
-        # stay IN_PROGRESS without a paint message; see the README.
+        # stay IN_PROGRESS without a paint message.
         log.exception(
             "DynamoDB update failed with a transport error; job state is unknown",
             extra={"stage": "update_status"},
